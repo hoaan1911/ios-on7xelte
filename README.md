@@ -1,3 +1,4 @@
+i give up yall continue to port this i believe in yall bai
 STILL UNFINISHED!, GPU IS STILL IN DEVELOPMENT AND OTHER STUFF!
 ONCE GPU IS FINISHED ILL MAKE A DEMO AND A HOW-TO FLASH THIS ONTO
                    YOUR J7 PRIME!

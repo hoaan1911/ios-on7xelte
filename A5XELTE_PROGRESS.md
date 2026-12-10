@@ -1689,3 +1689,45 @@ window, so if it stops the phone the persistent log still names the step it died
 `did not take the switch` / `PLL never locked` / `dividers a/b -> c/d`). If it boots, the next perf
 line's `cpu_mhz=` shows 1248 where it used to show 900, because `j7m_cpu_mhz_reset()` drops the
 cached measurement after the retune.
+
+## 2026-12-10 — the Arcturus engine cannot drive this GPU
+
+The repository asked about is `graphics/arcturus` in `oosexgang/hakios-xnu-kernel` (branch
+`common`, MIT). It is a Metal-level engine that writes **Adreno** command streams, and this phone
+has a **Mali** GPU. The evidence is in the files themselves:
+
+- `src/iokit_transport.cpp` opens the kernel service `HakiosGPU` and says it is "the same as
+  hakios's tools/mesa/hakios-drm/hakios.drm.c does for freedreno".
+- `src/compiler.cpp` is `air_to_nir()` followed by `ir3_get_compiler_options()`, and it refuses
+  with `ir3 has no compiler for chip 0x06030500`. `arcturus_engine_open()` accepts only that chip
+  id, which is an Adreno 6xx/7xx row.
+- `NOTICE` names its sources: `src/freedreno/registers/adreno/*.xml`, `freedreno_pm4.h`,
+  `freedreno_devices.py` and `computerator/a6xx.cc`. Its README describes PM4 packets, UBWC and
+  `fdl6_layout`.
+
+The G3D in this phone is a Mali-T830 (product `0830`, Midgard). Midgard is programmed with MFBD
+job descriptors and its own instruction set, not with PM4, not through ir3, and it has no UBWC.
+The port reaches it today through Mesa **Panfrost** over the kernel's `J7MaliUserClient`
+(`sweetgl.dylib`, `tools/sweetgl-mali/`). So no file of Arcturus can run on this hardware, and its
+register numbers cannot be transplanted.
+
+The one hardware-neutral part is the front end (`air_to_nir`), but its output is only worth
+something with an adopter on the other side; Panfrost already owns NIR-to-Midgard, and this port
+has no Metal entry point to hand shaders to. It is not a shortcut to a faster UI.
+
+**What Arcturus does confirm is the shape of what this port is missing.** It draws into the
+compositor's own buffer (`arcturus_engine_texture_new_iosurface`) instead of reading a finished
+frame back. Our tree marks the same hole "not ported": `hakios_gl_surface_texture()` in
+`tools/sweetgl-mali/eagl/gl_sweet.c` returns 0, so `eagl.c` fills and reads back every IOSurface
+with OpenGL ES calls, and the kernel then scales that result into the panel. That readback plus
+the present copy (`avg_copy_us` 10-17 ms) is where the frame time goes; it is not the GPU's own
+drawing, which the 0407 log showed completing (`submits=132`, every `wait slot=N rc=0`).
+
+Next change, not started: make an IOSurface's memory a Panfrost texture and render target (one
+entry point added by `patch-osmesa.py`, plus a BO made from IOSurface memory in
+`sweet_drm_mali.c`), so CoreAnimation's frames stay on the GPU and the panel path has nothing
+left to copy. Nothing of it is written, built or flashed, and no frame rate is claimed here.
+
+Still unflashed: `artifacts/j7-boot-45439583818/j7-xnu-boot.img` (0408 + 0409, `j7cpu=0`) and
+`artifacts/j7-boot-45439609732/j7-xnu-boot.img` (`j7cpu=1248`). Their expected log lines are in
+the sections above.

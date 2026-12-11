@@ -1918,3 +1918,41 @@ GPU` and `A5XELTE FB: … avg_copy_us=`.
 NOT CLAIMED: the phone has not been flashed or booted with either build. Frame rate, tearing,
 average copy time and boot time are unmeasured; the GPU panel present is unproven until a device
 log shows those lines.
+
+## 2026-12-11 — the first 0410 boot panicked; the panel map is off until a log names the cause
+
+**Device result:** the boot image from run `48704335603` (patch 0410, `j7fb_flip=0`) panics on the
+phone. The screen shows:
+
+```
+panic(cpu 2 caller 0xfffffff0073c5318): vm_page_insert_internal:
+(page=0xfffffff039c8b990,obj=0xfffffff040e0f000,off=0x3e9000,size=0x3e9000)
+Inserted at offset past object bounds @vm_resident.c:1809
+handshake structure not initialized
+```
+
+- `off == size == 0x3e9000` (1001 pages, 4,100,096 bytes): a page is put into an internal VM object
+  exactly one page past its end. The second line is the coredump path failing (same as the
+  2026-11-12 panic), not a second fault.
+- **This driver does not insert VM pages.** `j7m_panel_map()` writes Mali page-table entries in its
+  own IOBufferMemoryDescriptor pool; selector 21, selector 22 and `a5x_panel_gpu_ready()` touch no VM
+  object. So the page insert is in someone else's mapping, and the log is what would say whose.
+- A guess, not evidence: 0x3e9000 is exactly `round_page(3072 * 1334)`, the shape of a 750-wide
+  canvas IOSurface padded to a 3072-byte row; the compositor side (`hakios_gl_panel_begin`,
+  `sweet_drm_panel_reserve`) is the new code that hands such surfaces to the GPU.
+- The image differs from the last booting one (0407) in three ways that shipped together - 0408
+  (banded copy, inert while `j7fb_flip=0`), 0409 (CPU retune deferral, inert with `j7cpu=0`) and
+  0410 (this change) - so the panic cannot be pinned to one of them from the picture alone.
+
+**Change now:** selector 21 is behind `j7panelgpu=1` and is off by default
+(`J7 G3D: panel map off (j7panelgpu=1 asks for it)`), so a boot without the argument runs the CPU
+copy exactly as before 0410, and the dylib's panel path cannot start (`sweet_drm_panel_open` fails,
+`hakios-gl: the panel present stays on the CPU`). The next boot image also returns to
+`j7fb_flip=1`, which is what the phone booted with before.
+
+**What the next log must show:** the last `A5XELTE FB` / `hakios-gl` / `J7 G3D` line before the
+panic, and whether the panic survives with the panel map off. If it does, 0410 is not the cause and
+0408/0409 or something older is; if it does not, `j7panelgpu=1` reproduces it on demand.
+
+NOT CLAIMED: that the panic is caused by 0410, that the gate fixes it, or any runtime result. No
+build, flash or boot of this change has happened yet.

@@ -35,14 +35,23 @@ Co-Authored-By: dipa-studio <183933817+dipa-studio@users.noreply.github.com>
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -1684,6 +1684,13 @@
+@@ -36,6 +36,9 @@
+  */
+ #include "SweetSurface.h"
+ 
++/* iokit/Kernel/arm/A5XELTEGPU.cpp: 1 while the compositor presented the panel on the GPU recently. */
++extern "C" int a5x_panel_gpu_ready(void);
++
+ extern "C" int sweet_console_muted;     /* osfmk/console/serial_console.c */
+ /* iokit/Kernel/arm/A5XELTEGPU.cpp: per-window submit/cache/wait counters, cleared by the read. */
+ extern "C" unsigned j7m_cpu_mhz(void);
+@@ -1684,6 +1687,12 @@
  AppleCLCD::scaledCopy(uintptr_t src, uint32_t srcRowBytes, int32_t dx, int32_t dy,
      int32_t w, int32_t h)
  {
-+	/* iokit/Kernel/arm/A5XELTEGPU.cpp: the compositor scaled this frame into the panel's own memory
-+	 * on the GPU a moment ago (selector 22), so there is nothing left to copy.  1 only while that is
-+	 * fresh: a compositor that stopped, or a GPU that never took the panel, leaves the copy here. */
-+	extern "C" int a5x_panel_gpu_ready(void);
++	/* The compositor scaled this frame into the panel's own memory on the GPU a moment ago
++	 * (A5XELTEGPU selector 22), so there is nothing left to copy.  A compositor that stopped, or a
++	 * GPU that never took the panel, leaves the copy here. */
 +	if (a5x_panel_gpu_ready()) {
 +		return 0;
 +	}

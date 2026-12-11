@@ -41,6 +41,8 @@ extern int sweet_hw_active(void);       /* sweet_hw.c: the Panfrost screen is th
 extern int OSMesaSweetSurfaceTexture(void *base, unsigned long long size, unsigned pitch, unsigned width,
 	unsigned height);
 extern void glFlush(void);              /* the library's own, in this dylib */
+/* sweet_surface.c (in this library): the panel's memory, already a GPU BO, as the bound texture. */
+extern int OSMesaSweetPanelTexture(unsigned long long gva, unsigned pitch, unsigned width, unsigned height);
 
 #define WINDOW  16
 

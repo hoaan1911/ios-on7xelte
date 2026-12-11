@@ -596,6 +596,24 @@ bytes_a_pixel(GLenum format, GLenum type)
 }
 
 /*
+ * The texture bound (GL_TEXTURE_2D) made of its IOSurface's own memory, if the library can: what is
+ * drawn into it is in the surface and nothing is copied. The surface's memory is handed over as it
+ * is (base, allocation size, pitch, size), because the library sees only what it is given.
+ */
+static int
+surface_zero_copy(struct eagl *e, IOSurfaceRef surface, GLsizei width, GLsizei height)
+{
+	void *base = IOSurfaceGetBaseAddress(surface);
+
+	if (base == NULL || IOSurfaceGetPlaneCount(surface) > 0) {
+		return 0;
+	}
+	return hakios_gl_surface_texture(e->gl, IOSurfaceGetID(surface), base,
+	    (unsigned long long)IOSurfaceGetAllocSize(surface), (unsigned)IOSurfaceGetBytesPerRow(surface),
+	    (unsigned)width, (unsigned)height);
+}
+
+/*
  * For a surface drawn into (blit_targets): a second texture that is the surface's memory, for the
  * frame to be copied into by the GPU; the texture CoreAnimation draws into stays the library's own.
  * The texture that is bound is bound again after.
@@ -614,7 +632,11 @@ surface_mirrored(struct eagl *e, struct image *image)
 	glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
 	glGenTextures(1, &image->mirror);
 	glBindTexture(GL_TEXTURE_2D, image->mirror);
-	if (!hakios_gl_surface_texture(e->gl, IOSurfaceGetID(surface))) {
+	/* the library can only make a texture that has storage be the surface's memory: one of the
+	 * surface's size, whose storage it replaces (and frees) in the same call */
+	glTexImage2D(GL_TEXTURE_2D, 0, (GLint)internal_format(image->internal, image->format), image->width,
+	    image->height, 0, image->format, image->type, NULL);
+	if (!surface_zero_copy(e, surface, image->width, image->height)) {
 		glBindTexture(GL_TEXTURE_2D, (GLuint)bound);
 		glDeleteTextures(1, &image->mirror);
 		image->mirror = 0;
@@ -637,7 +659,7 @@ surface_shared(struct eagl *e, struct image *image)
 	if (!share_surfaces || image->invert || image->alpha_first || image->format != GL_BGRA || image->type != GL_UNSIGNED_BYTE ||
 	    image->plane != 0 || (size_t)image->width != IOSurfaceGetWidth(surface) ||
 	    (size_t)image->height != IOSurfaceGetHeight(surface) ||
-	    !hakios_gl_surface_texture(e->gl, IOSurfaceGetID(surface))) {
+	    !surface_zero_copy(e, surface, image->width, image->height)) {
 		e->refused++;
 		return false;
 	}

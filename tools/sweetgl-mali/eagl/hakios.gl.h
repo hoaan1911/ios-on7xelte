@@ -17,8 +17,12 @@ const char *hakios_gl_library(void);                           /* for the log */
  * texture is in the surface, what is in the surface is what the texture shows, and nobody copies.
  * For a library whose driver can do that (a GPU's) and a surface it can do it with. 0: not
  * done; the texture is to be filled and read back with OpenGL ES calls.
+ *
+ * The surface's memory is given as the caller has it: BASE, SIZE bytes of it, PITCH bytes a row,
+ * WIDTH x HEIGHT blue-first pixels. The texture must have storage of that size already.
  */
-int hakios_gl_surface_texture(struct hakios_gl *gl, uint32_t surface);
+int hakios_gl_surface_texture(struct hakios_gl *gl, uint32_t surface, void *base, unsigned long long size,
+	unsigned pitch, unsigned width, unsigned height);
 
 /* (Galaxy S7 port) The GPU has drawn into that surface's memory: wait for it, and make it visible to the CPU and the display. */
 void hakios_gl_surface_written(struct hakios_gl *gl, uint32_t surface);

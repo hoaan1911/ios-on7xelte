@@ -4,9 +4,13 @@
 // sweet_drm_mali.c) or softpipe when there is none. Adapted from the Galaxy S7 port's gl_hero.c
 // (ios-a5xelte-herolte, gpu/hakios-gl/src/gl_hero.c), which replaces HakiOS's gl_osmesa.c.
 //
-// Not ported: the S7's zero-copy path (an IOSurface's memory becoming a texture's, OSMesaSweet*). Here
-// hakios_gl_surface_texture() says "not done", which eagl.c supports: the texture is filled and read
-// back with OpenGL ES calls, as with glcopy=1.
+// The zero-copy path (the S7's OSMesaSweet*, here sweet_surface.c in the OSMesa library): the memory
+// of a CoreAnimation surface becomes the texture's, so a frame is never read back by the CPU. It
+// needs the kernel's GPU mapping of that memory (sweet_drm_mali.c), a linear Panfrost texture of it
+// (pan_resource.c), and the GL texture pointed at it (st_cb_eglimage.c); the last two are appended to
+// Mesa by patch-mesa.py. Where any of that refuses -- softpipe, a surface the GPU cannot address, a
+// texture with no storage -- 0 comes back and eagl.c fills and reads back with OpenGL ES calls, as
+// with glcopy=1.
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -28,6 +32,10 @@ extern OSMesaContext OSMesaCreateContextAttribs(const int *attributes, OSMesaCon
 extern unsigned char OSMesaMakeCurrent(OSMesaContext context, void *buffer, unsigned type, int width, int height);
 extern void OSMesaDestroyContext(OSMesaContext context);
 extern int sweet_hw_active(void);       /* sweet_hw.c: the Panfrost screen is the one in use */
+/* sweet_surface.c: the bound GL_TEXTURE_2D is made of BASE's memory; 1 when it is */
+extern int OSMesaSweetSurfaceTexture(void *base, unsigned long long size, unsigned pitch, unsigned width,
+	unsigned height);
+extern void glFlush(void);              /* the library's own, in this dylib */
 
 #define WINDOW  16
 
@@ -77,16 +85,23 @@ hakios_gl_library(void)
 }
 
 int
-hakios_gl_surface_texture(struct hakios_gl *gl, uint32_t surface)
+hakios_gl_surface_texture(struct hakios_gl *gl, uint32_t surface, void *base, unsigned long long size,
+    unsigned pitch, unsigned width, unsigned height)
 {
-	(void)gl;
 	(void)surface;
-	return 0;
+	if (gl == NULL || base == NULL) {
+		return 0;
+	}
+	return OSMesaSweetSurfaceTexture(base, size, pitch, width, height);
 }
 
+/* The GPU has drawn into that surface's memory: out of its caches for the CPU and the display (the
+ * submit is what runs that, and the kernel does it for memories the CPU reads). */
 void
 hakios_gl_surface_written(struct hakios_gl *gl, uint32_t surface)
 {
-	(void)gl;
 	(void)surface;
+	if (gl != NULL) {
+		glFlush();
+	}
 }

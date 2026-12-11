@@ -329,6 +329,83 @@ sweet_drm_surface_drop(void)
     pthread_mutex_unlock(&lock);
 }
 
+/* ---- the panel as the compositor's render target -------------------------------------------------
+ *
+ * AppleCLCD::present() scaled the 750x1334 canvas into the 1080x1920 panel on the CPU.  The GPU can
+ * do that when the panel's memory is a BO in its address space: the kernel maps it and answers with
+ * the GPU VA (A5XELTEGPU selector 21), the next allocation is told to BE that memory, and selector
+ * 22 says the panel is fresh, which is what keeps the kernel's copy out of the way.  No answer
+ * from either leaves the CPU copy in charge, exactly as before.
+ */
+static uint64_t panel_gva, panel_size;
+static int panel_asked;
+
+int
+sweet_drm_panel_open(uint64_t *gva, uint64_t *size, unsigned *stride, unsigned *width, unsigned *height)
+{
+    int ok;
+
+    pthread_mutex_lock(&lock);
+    if (!conn) {
+        connect_dev();
+    }
+    if (!panel_asked) {
+        uint64_t out[4] = { 0, 0, 0, 0 };
+        uint32_t n = 4;
+
+        panel_asked = 1;
+        if (conn && IOConnectCallScalarMethod(conn, 21, NULL, 0, out, &n) == KERN_SUCCESS &&
+            n == 4 && out[0] && out[1] && out[2] && out[3]) {
+            panel_gva = out[0];
+            panel_size = out[1] * out[3];
+            *stride = (unsigned)out[1];
+            *width = (unsigned)out[2];
+            *height = (unsigned)out[3];
+        }
+    }
+    ok = panel_gva != 0;
+    if (ok) {
+        *gva = panel_gva;
+        *size = panel_size;
+    }
+    pthread_mutex_unlock(&lock);
+    return ok;
+}
+
+int
+sweet_drm_panel_reserve(uint64_t gva, uint64_t size)
+{
+    uint32_t h = 0;
+
+    if (gva == 0 || size == 0 || size > MAX_BO_BYTES) {
+        return 0;
+    }
+    pthread_mutex_lock(&lock);
+    for (uint32_t i = 0; i < MAX_BOS; i++) {
+        if (!bos[i].used) {
+            h = i + 1;
+            break;
+        }
+    }
+    if (h) {
+        /* no CPU mapping: the memory is the display's, and the GPU address is already the mapping */
+        bos[h - 1] = (struct sbo){ .mem = NULL, .gva = gva, .size = size, .used = 1, .cpu = 1, .surface = 1 };
+        surface_pending = h;
+        surface_gva = gva;
+        surface_taken = 0;
+    }
+    pthread_mutex_unlock(&lock);
+    return h != 0;
+}
+
+void
+sweet_drm_panel_present(void)
+{
+    if (conn) {
+        IOConnectCallScalarMethod(conn, 22, NULL, 0, NULL, NULL);
+    }
+}
+
 void *
 sweet_drm_bo_map(int fd, uint64_t offset)
 {

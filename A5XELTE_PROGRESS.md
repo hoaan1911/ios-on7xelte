@@ -1834,3 +1834,61 @@ the GPU's address space and a kernel-side submit, which is a separate change.
 
 NOT CLAIMED: any runtime result. Nothing was flashed or run; the dylib compiles and links on the
 runner, and the percentages this section describes exist only as code until a device log shows them.
+
+## 2026-12-11 — the panel present runs on the GPU (patch 0410, dylib pending)
+
+The compositor now scales the display's canvas into the panel's own memory on the GPU, and the
+kernel's CPU copy stands down while that is fresh. Everything here is code plus a build request;
+nothing has been flashed or run.
+
+### Kernel (`xnu/patches/0410-j7-present-the-panel-on-the-gpu.patch`, on top of 0409)
+
+- `A5XELTEGPU.cpp`, new selector 21: map the panel's physical memory (`A5XELTE_FB_PA`, 4320 x 1920,
+  8.3 MB, 2025 pages) into AS0 once, as a BO in the driver's own table, and answer
+  (gpu va, stride, width, height). Log: `J7 G3D: panel 1080x1920 stride 4320 is a BO at gva=…`.
+- Selector 22: the compositor says the GPU has just written the panel. Log every 256th call:
+  `J7 G3D: GPU panel present 256 (the CPU copy is idle)`.
+- `a5x_panel_gpu_ready()`: true only while the last GPU panel write is younger than 250 ms.
+- `SweetFramebuffer.cpp`, `scaledCopy()`: returns at once while `a5x_panel_gpu_ready()`. That is the
+  whole change to the framebuffer, so the CPU path (0404/0408 row build and bands) is untouched and
+  is still what runs before the compositor starts, after it stops, and on any frame it did not
+  present.
+- The panel is the buffer the DECON scans only with **`j7fb_flip=0`**: with the flip on, present()
+  paints kernel back buffers and a GPU write to `A5XELTE_FB_PA` would never be shown. The next boot
+  image therefore drops `j7fb_flip=1` and takes the tearing the GPU path implies instead.
+- Boot: the GPU client selftest (three jobs: map, submit, wait, fault, recover) no longer runs on
+  every boot. `j7gpuselftest=1` asks for it again; the default start logs
+  `J7 G3D: client selftest skipped (j7gpuselftest=1 runs it)`.
+
+### Dylib (`tools/sweetgl-mali`)
+
+- `sweet_drm_mali.c`: `sweet_drm_panel_open` (selector 21), `sweet_drm_panel_reserve` (that GPU VA
+  as the next BO allocation's memory, `sweet_drm_surface_reserve` without an IOSurface), and
+  `sweet_drm_panel_present` (selector 22).
+- `sweet_surface.c`: `OSMesaSweetPanelTexture(gva, pitch, w, h)` — the same linear Panfrost texture
+  and `st_cb_eglimage` binding the IOSurface path uses, over the panel's mapping.
+- `gl_sweet.c`: `hakios_gl_panel_begin` finds the panel (selector 21) and the display's canvas
+  (IOMobileFramebuffer selector 3, size from selector 8), makes the panel texture; and
+  `hakios_gl_panel_present` blits the frame's canvas texture into it, scaled and flipped, and tells
+  the kernel (selector 22).
+- `eagl.c`: on the first frame, `hakios_gl_panel_begin`; per frame, the canvas image only
+  (`IOSurfaceGetID(image->surface) == panel_surface`) is blitted to the panel. Log lines:
+  `hakios-gl: the panel present runs on the GPU: canvas surface N into the 1080x1920 panel` or
+  `hakios-gl: the panel present stays on the CPU (no panel mapping or no canvas)`, and
+  `hakios-gl: N of M frames put on the panel by the GPU` every 64 frames.
+
+### What to look for in the next log
+
+1. `J7 G3D: panel 1080x1920 stride 4320 is a BO at gva=…` — the kernel mapped the panel; without it
+   nothing else can happen.
+2. `hakios-gl: the panel present runs on the GPU` — the compositor took the panel; otherwise the
+   line names the missing half (panel mapping, or the canvas surface).
+3. `J7 G3D: GPU panel present 256` and `A5XELTE FB: … avg_copy_us=` near zero — the CPU copy is
+   idle while the UI is used. A large `avg_copy_us` with those lines present means the freshness
+   window (250 ms) is being missed, not that the copy was refused.
+4. `hakios-gl: N of M frames put on the panel by the GPU` — if N is far below M, the canvas surface
+   is not the one being drawn into and the CPU copy is presenting.
+
+NOT CLAIMED: no build has been run yet for this change, nothing was flashed, and no frame rate,
+boot time or visual result was observed. Tearing on the panel is expected with the flip off and has
+not been looked at.

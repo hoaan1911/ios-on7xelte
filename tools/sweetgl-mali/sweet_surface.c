@@ -21,6 +21,7 @@
  * before. Nothing here allocates, copies or frees a frame.
  */
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 #include "pipe/p_screen.h"
@@ -44,6 +45,59 @@ int sweet_st_bind_surface_texture(struct gl_context *ctx, struct pipe_resource *
 
 int OSMesaSweetSurfaceTexture(void *base, unsigned long long size, unsigned pitch, unsigned width,
     unsigned height);
+/* sweet_drm_mali.c: the panel's memory (already a GPU BO) as the next allocation's. */
+int sweet_drm_panel_reserve(uint64_t gva, uint64_t size);
+
+int OSMesaSweetPanelTexture(unsigned long long gva, unsigned pitch, unsigned width, unsigned height);
+
+/*
+ * The texture bound to GL_TEXTURE_2D is to be the panel's own memory, which the kernel has already
+ * mapped into the GPU at GVA: WIDTH x HEIGHT blue-first pixels, PITCH bytes a row.  This is
+ * OSMesaSweetSurfaceTexture without a reservation of the caller's memory - the memory is the
+ * display's and the GPU address exists already - and it is what the GPU panel present draws into.
+ * 1 when it is, 0 when it is not (and the caller keeps the CPU copy).
+ */
+int
+OSMesaSweetPanelTexture(unsigned long long gva, unsigned pitch, unsigned width, unsigned height)
+{
+   struct pipe_resource templ;
+   struct pipe_screen *screen;
+   struct pipe_resource *res;
+   struct gl_context *ctx;
+   int bound;
+
+   if (gva == 0 || width == 0 || height == 0 || pitch < width * 4u)
+      return 0;
+   screen = sweet_hw_screen();
+   if (screen == NULL)
+      return 0;
+   ctx = _mesa_get_current_context();
+   if (ctx == NULL)
+      return 0;
+
+   if (!sweet_drm_panel_reserve(gva, (uint64_t)pitch * height))
+      return 0;
+
+   memset(&templ, 0, sizeof(templ));
+   templ.target = PIPE_TEXTURE_2D;
+   templ.format = PIPE_FORMAT_B8G8R8A8_UNORM;
+   templ.width0 = width;
+   templ.height0 = height;
+   templ.depth0 = 1;
+   templ.array_size = 1;
+   templ.last_level = 0;
+   templ.usage = PIPE_USAGE_DEFAULT;
+   templ.bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET | PIPE_BIND_LINEAR;
+
+   res = panfrost_resource_from_sweet_memory(screen, &templ, pitch);
+   if (res == NULL) {
+      sweet_drm_surface_drop();          /* the BO allocation did not take the panel after all */
+      return 0;
+   }
+   bound = sweet_st_bind_surface_texture(ctx, res);
+   pipe_resource_reference(&res, NULL);
+   return bound ? 1 : 0;
+}
 
 /*
  * The texture bound to GL_TEXTURE_2D is to be the memory at BASE: WIDTH x HEIGHT blue-first pixels,

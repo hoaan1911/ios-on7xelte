@@ -350,6 +350,9 @@ static int share_surfaces = 1;          /* boot-arg glcopy=1: 0 */
  * for each surface that falls back, and why, instead of counting it silently.
  */
 static int gpu_report = 1;              /* boot-arg glgpu=0: only count the fallbacks, do not name them */
+static int panel_state;                 /* 0 not tried, 1 the GPU presents the panel, 2 it does not */
+static uint32_t panel_surface;          /* the canvas surface the panel present scales (hakios_gl_panel_begin) */
+static unsigned panel_frames;           /* frames the GPU put on the panel */
 /*
  * A frame is not drawn into its surface's memory but into a texture of the library's own, and the
  * GPU copies it into the surface at the frame's end (one blit; the display's driver waits for that
@@ -1252,6 +1255,25 @@ frame_end(struct eagl *e, bool finished)
 		}
 	}
 	waited = now_us();
+	/*
+	 * First frame: take the panel over if the GPU can have it (hakios_gl_panel_begin), or say once
+	 * why it cannot.  Until then - and again whenever these presents stop - the kernel scales the
+	 * canvas into the panel on the CPU, which is the fallback path and not a second presenter.
+	 */
+	if (panel_state == 0) {
+		unsigned pw = 0, ph = 0;
+		uint32_t canvas = 0;
+
+		if (hakios_gl_panel_begin(e->gl, &pw, &ph, &canvas)) {
+			panel_state = 1;
+			panel_surface = canvas;
+			say("hakios-gl: the panel present runs on the GPU: canvas surface %u into the %ux%u panel\n",
+			    canvas, pw, ph);
+		} else {
+			panel_state = 2;
+			say("hakios-gl: the panel present stays on the CPU (no panel mapping or no canvas)\n");
+		}
+	}
 	for (unsigned i = 0; i < e->image_count; i++) {
 		/* (Galaxy S7 port) the GPU's copy is in the surface's memory: out of the CPU's caches, for the display */
 		if (e->images[i].target && e->images[i].mirror != 0 && e->images[i].synced_pending) {
@@ -1269,6 +1291,14 @@ frame_end(struct eagl *e, bool finished)
 			if (shown_texture != 0) {
 				show_texture(e, &e->images[i]);
 			}
+			/* The display's canvas, once the frame is in it: the GPU scales it into the panel's own
+			 * memory, so the kernel has nothing to copy (SweetFramebuffer.cpp: scaledCopy). */
+			if (panel_state == 1 && IOSurfaceGetID(e->images[i].surface) == panel_surface) {
+				if (hakios_gl_panel_present(e->gl, e->images[i].texture, e->images[i].width,
+				    e->images[i].height)) {
+					panel_frames++;
+				}
+			}
 		}
 	}
 	if (!e->in_frame) {
@@ -1282,6 +1312,9 @@ frame_end(struct eagl *e, bool finished)
 
 		say("hakios-gl: frame %u: %llu IOSurface textures drawn on the GPU (%llu%%), %llu copied by the CPU\n",
 		    e->frames, gpu, gpu * 100 / all, all - gpu);
+	}
+	if (gpu_report && panel_state == 1 && e->frames != 0 && e->frames % 64 == 0) {
+		say("hakios-gl: %u of %u frames put on the panel by the GPU\n", panel_frames, e->frames);
 	}
 	if (latency_lines) {
 		/* "tl: g FRAME began US ended US DRAWS": microseconds of mach_absolute_time (tools/latency.py) */

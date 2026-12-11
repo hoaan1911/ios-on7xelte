@@ -28,6 +28,16 @@ int hakios_gl_surface_texture(struct hakios_gl *gl, uint32_t surface, void *base
 void hakios_gl_surface_written(struct hakios_gl *gl, uint32_t surface);
 
 /*
+ * The panel present on the GPU (J7 port): the display's canvas is scaled into the panel's own
+ * memory by the GPU, once a frame, so the kernel's CPU copy has nothing to do.  Begin answers the
+ * panel's size and the canvas surface it comes from, and 0 when this cannot be done (no GPU, no
+ * panel mapping): the CPU copy stays in charge then.  Present blits SOURCE_TEXTURE, WIDTH x HEIGHT,
+ * into the panel and tells the kernel it is fresh.
+ */
+int hakios_gl_panel_begin(struct hakios_gl *gl, unsigned *width, unsigned *height, uint32_t *surface);
+int hakios_gl_panel_present(struct hakios_gl *gl, unsigned source_texture, int width, int height);
+
+/*
  * CoreAnimation draws a layer's pixels with one of ninety "functions" (a fragment shader each); these
  * are the names its Metal renderer has for them, four characters a function, in their order.
  */

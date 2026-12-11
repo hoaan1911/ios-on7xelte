@@ -15,8 +15,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <mach/mach.h>
+#include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
-#include <IOSurface/IOSurface.h>
+#include <IOSurface/IOSurfaceRef.h>
 
 #include "hakios.gl.h"
 #include "../sweet_drm_mali.h"

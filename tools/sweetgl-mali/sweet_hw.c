@@ -22,6 +22,7 @@
 void sweet_drm_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));   /* sweet_drm_mali.c */
 
 struct pipe_screen *sweet_hw_create_screen(void);
+struct pipe_screen *sweet_hw_screen(void);
 int sweet_hw_active(void);
 void sweet_trace_start(void);   /* sweet_trace.c: Mesa's job trace into the kernel log */
 
@@ -73,4 +74,11 @@ int
 sweet_hw_active(void)
 {
    return sweet_screen != NULL;
+}
+
+/* The Panfrost screen itself, for sweet_surface.c (NULL: softpipe, or no GPU service). */
+struct pipe_screen *
+sweet_hw_screen(void)
+{
+   return sweet_screen;
 }

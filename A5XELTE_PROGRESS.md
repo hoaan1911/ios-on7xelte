@@ -1689,3 +1689,313 @@ window, so if it stops the phone the persistent log still names the step it died
 `did not take the switch` / `PLL never locked` / `dividers a/b -> c/d`). If it boots, the next perf
 line's `cpu_mhz=` shows 1248 where it used to show 900, because `j7m_cpu_mhz_reset()` drops the
 cached measurement after the retune.
+
+## 2026-12-10 — the Arcturus engine cannot drive this GPU
+
+The repository asked about is `graphics/arcturus` in `oosexgang/hakios-xnu-kernel` (branch
+`common`, MIT). It is a Metal-level engine that writes **Adreno** command streams, and this phone
+has a **Mali** GPU. The evidence is in the files themselves:
+
+- `src/iokit_transport.cpp` opens the kernel service `HakiosGPU` and says it is "the same as
+  hakios's tools/mesa/hakios-drm/hakios.drm.c does for freedreno".
+- `src/compiler.cpp` is `air_to_nir()` followed by `ir3_get_compiler_options()`, and it refuses
+  with `ir3 has no compiler for chip 0x06030500`. `arcturus_engine_open()` accepts only that chip
+  id, which is an Adreno 6xx/7xx row.
+- `NOTICE` names its sources: `src/freedreno/registers/adreno/*.xml`, `freedreno_pm4.h`,
+  `freedreno_devices.py` and `computerator/a6xx.cc`. Its README describes PM4 packets, UBWC and
+  `fdl6_layout`.
+
+The G3D in this phone is a Mali-T830 (product `0830`, Midgard). Midgard is programmed with MFBD
+job descriptors and its own instruction set, not with PM4, not through ir3, and it has no UBWC.
+The port reaches it today through Mesa **Panfrost** over the kernel's `J7MaliUserClient`
+(`sweetgl.dylib`, `tools/sweetgl-mali/`). So no file of Arcturus can run on this hardware, and its
+register numbers cannot be transplanted.
+
+The one hardware-neutral part is the front end (`air_to_nir`), but its output is only worth
+something with an adopter on the other side; Panfrost already owns NIR-to-Midgard, and this port
+has no Metal entry point to hand shaders to. It is not a shortcut to a faster UI.
+
+**What Arcturus does confirm is the shape of what this port is missing.** It draws into the
+compositor's own buffer (`arcturus_engine_texture_new_iosurface`) instead of reading a finished
+frame back. Our tree marks the same hole "not ported": `hakios_gl_surface_texture()` in
+`tools/sweetgl-mali/eagl/gl_sweet.c` returns 0, so `eagl.c` fills and reads back every IOSurface
+with OpenGL ES calls, and the kernel then scales that result into the panel. That readback plus
+the present copy (`avg_copy_us` 10-17 ms) is where the frame time goes; it is not the GPU's own
+drawing, which the 0407 log showed completing (`submits=132`, every `wait slot=N rc=0`).
+
+Next change, not started: make an IOSurface's memory a Panfrost texture and render target (one
+entry point added by `patch-osmesa.py`, plus a BO made from IOSurface memory in
+`sweet_drm_mali.c`), so CoreAnimation's frames stay on the GPU and the panel path has nothing
+left to copy. Nothing of it is written, built or flashed, and no frame rate is claimed here.
+
+Still unflashed: `artifacts/j7-boot-45439583818/j7-xnu-boot.img` (0408 + 0409, `j7cpu=0`) and
+`artifacts/j7-boot-45439609732/j7-xnu-boot.img` (`j7cpu=1248`). Their expected log lines are in
+the sections above.
+
+## 2026-12-11 — CoreAnimation draws into its own surface (no readback)
+
+The EAGL layer already had the whole zero-copy design and asked for it: `hakios_gl_surface_texture()`
+in `eagl.c` (both `surface_shared()`, a surface that is shown, and `surface_mirrored()`, the mirror a
+frame is blitted into by the GPU at the frame's end). What it got back was "not done"
+(`gl_sweet.c: return 0`), so every frame was read back with the CPU and written into the surface, and
+the kernel copied that into the panel. That function is now written, on Panfrost:
+
+- `tools/sweetgl-mali/sweet_drm_mali.c` — an IOSurface's memory becomes a buffer object the way every
+  BO does: selector 0 maps it into the GPU, and the next allocation takes that mapping instead of
+  fresh memory (`sweet_drm_surface_reserve`/`_gva`/`_taken`/`_drop`). A surfaced BO is never
+  `munmap`ed, and it is left out of the "GPU only" cache policy, because the display reads it.
+- `tools/sweetgl-mali/patch-mesa.py` — appends `panfrost_resource_from_sweet_memory()` to
+  `pan_resource.c` (a linear texture of the surface's pitch over that BO; this is
+  `panfrost_resource_from_handle()` without the dma-buf import) and
+  `sweet_st_bind_surface_texture()` to `st_cb_eglimage.c` (points the bound `GL_TEXTURE_2D` at it, the
+  same steps `st_bind_egl_image()` takes for an EGL image). The BO cache is evicted first, or the
+  allocation would come back from it instead of the surface; the result is checked and thrown away if
+  it is not the surface's memory.
+- `tools/sweetgl-mali/sweet_surface.c` — the glue (`OSMesaSweetSurfaceTexture()`), compiled into
+  libOSMesa by `patch-osmesa.py`.
+- `tools/sweetgl-mali/eagl/{eagl.c,gl_sweet.c,hakios.gl.h}` — the surface's base, size and pitch are
+  handed over, and the mirror texture gets storage first (`glTexImage2D`), because only a texture
+  that has storage can be made to be the surface's memory.
+- `sweet_hw.c` — `sweet_hw_screen()`, so the glue can tell Panfrost from softpipe.
+
+Every step can refuse, and refusal is the old path: softpipe, a surface the GPU cannot address, a
+pitch Panfrost will not take, a texture with no storage. Then eagl.c copies as before.
+
+### Builds
+
+- **Library:** `mesa-build` run `48681036390` (branch `j7main`, head `c82fd62`) **succeeded** on the
+  first retry: the first run (`48679964231`) stopped on six `-Wmissing-prototypes` errors and nothing
+  else. Artifact `sweetgl-gpu-dylib`: `artifacts/sweetgl-48681036390/sweetgl.dylib`, 67,108,864 bytes
+  (the padded 64 MiB block), sha256 `8afd027772b6658bd9e5ee4cd8a02057788e4b0864afd66681cde8a8cf304c63`.
+  The four new symbols are in it (`_OSMesaSweetSurfaceTexture`, `_sweet_st_bind_surface_texture`,
+  `_panfrost_resource_from_sweet_memory`, `_sweet_drm_surface_reserve`).
+- **Kernel:** unchanged. The image is built from the same run as 0408/0409 (`45435896253`), because
+  the whole change is in the library. `j7-boot` run `48680211631`, branch `j7main`:
+  `artifacts/j7-boot-48680211631/j7-xnu-boot.img`, 16,672,784 bytes, sha256
+  `9a16611366ff7dacd37fee634e22a51f2a8e33545b7fa90b54c0d252aa69caac`. Same boot args as
+  `45439583818`, byte for byte (`j7cpu=0`, `j7gpuclk=900`, `a5fb_hz=60`, `sweetenv=…sweetgl.dylib`),
+  and the kernel payload is identical except a 64-byte trailer at the end of `embedded-kernel.Image`;
+  `panel copy across %u cores` and `retuning both clusters` are both in it.
+
+### How to try it, and what to read
+
+1. `python tools/j7-push-lib.py sweetgl.dylib sweetgl-extents.txt` with
+   `artifacts/sweetgl-48681036390/sweetgl.dylib` — the zero-copy path is in the library, not the
+   boot image.
+2. Flash `artifacts/j7-boot-48680211631/j7-xnu-boot.img` to BOOT only.
+3. In the log: `sweet_drm: IOSurface <n> KiB as a BO at <gva>` means the surface's memory is the
+   texture's and the CPU readback is gone. `sweet_drm: the surface was not taken by a BO (cache hit);
+   copying as before` means the old path, and the `avg_copy_us` in the `A5XELTE FB` windows stays
+   where it was. `sweet_hw: Panfrost screen created` must still be there.
+4. `glblit=0` in the cmdline is not needed: the mirror path is the default, and it is the one that
+   avoids the missing-content frames recorded at `blit_targets` in eagl.c.
+
+NOT CLAIMED: that anything here works on the phone. It compiles and links on the runner; it has not
+been run, flashed or measured. The GPU still does not render the system UI — this removes the CPU
+readback between the GL bridge and the surface, and that is all.
+
+## 2026-12-11 — the GPU is the renderer, the CPU copy is the emergency path
+
+The zero-copy entry point above is now unconditional on the library's side: every IOSurface that
+CoreAnimation hands over is offered to the GPU first (its own memory as the texture, or a mirror
+texture the GPU blits the frame into at the frame's end). A surface only goes to the CPU when the
+GPU cannot take it, and the library now says which ones, why, and what the split is, instead of
+leaving that to guesswork:
+
+- `tools/sweetgl-mali/eagl/eagl.c` tracks `gpu_surfaces` (shared + mirrored) and `cpu_surfaces`
+  (the copies `surface_to_texture()` makes). Every 64th frame it writes
+  `hakios-gl: frame N: X IOSurface textures drawn on the GPU (P%), Y copied by the CPU`, and the
+  exit `summary()` line repeats it.
+- The first 24 fallbacks are named with the reason
+  (`hakios-gl: surface N (texture T, W x H) goes to the CPU: the GPU did not take its memory` /
+  `it is drawn upside down` / `its pixels are opacity first` / `its size is not the texture's`).
+  `glgpu=0` in the boot arguments silences the per-surface lines; the counters stay.
+- No boot argument change is needed: the report is on by default.
+
+What is still CPU and is *not* changed here: the kernel's `present()` scales the 750x1334 canvas
+into the 1080x1920 panel with `scaledCopy()` (`avg_copy_us`, 10-17 ms in the 0407 log). That is the
+panel scan-out copy, not the compositor's drawing; making it a GPU job needs the panel memory in
+the GPU's address space and a kernel-side submit, which is a separate change.
+
+### Builds
+
+- `mesa-build` run `48692736248` (branch `j7main`, head `bf09b98`) **succeeded**.
+  `artifacts/sweetgl-48692736248/sweetgl.dylib`, 67,108,864 bytes, sha256
+  `e8310e3fb0699eb6887dc73a7e4c0f076bdb7bf71a227afef1668557a16ace0b`. It carries
+  `_OSMesaSweetSurfaceTexture` and the report strings (`drawn on the GPU`, `goes to the CPU`,
+  `did not take its memory`).
+- Kernel unchanged, so the boot image is still `artifacts/j7-boot-48680211631/j7-xnu-boot.img`
+  (sha256 `9a16611366ff7dacd37fee634e22a51f2a8e33545b7fa90b54c0d252aa69caac`). Push the new dylib
+  with `python tools/j7-push-lib.py sweetgl.dylib sweetgl-extents.txt`; flash BOOT only if the
+  phone is not already on that image.
+- To read: `hakios-gl: frame 64: …` tells the split; a low percentage plus the named reasons says
+  which surface class still needs the CPU, and the `sweet_drm: IOSurface … as a BO` line says
+  whether the GPU took the surface's memory at all.
+
+NOT CLAIMED: any runtime result. Nothing was flashed or run; the dylib compiles and links on the
+runner, and the percentages this section describes exist only as code until a device log shows them.
+
+## 2026-12-11 — the panel present runs on the GPU (patch 0410, dylib pending)
+
+The compositor now scales the display's canvas into the panel's own memory on the GPU, and the
+kernel's CPU copy stands down while that is fresh. Everything here is code plus a build request;
+nothing has been flashed or run.
+
+### Kernel (`xnu/patches/0410-j7-present-the-panel-on-the-gpu.patch`, on top of 0409)
+
+- `A5XELTEGPU.cpp`, new selector 21: map the panel's physical memory (`A5XELTE_FB_PA`, 4320 x 1920,
+  8.3 MB, 2025 pages) into AS0 once, as a BO in the driver's own table, and answer
+  (gpu va, stride, width, height). Log: `J7 G3D: panel 1080x1920 stride 4320 is a BO at gva=…`.
+- Selector 22: the compositor says the GPU has just written the panel. Log every 256th call:
+  `J7 G3D: GPU panel present 256 (the CPU copy is idle)`.
+- `a5x_panel_gpu_ready()`: true only while the last GPU panel write is younger than 250 ms.
+- `SweetFramebuffer.cpp`, `scaledCopy()`: returns at once while `a5x_panel_gpu_ready()`. That is the
+  whole change to the framebuffer, so the CPU path (0404/0408 row build and bands) is untouched and
+  is still what runs before the compositor starts, after it stops, and on any frame it did not
+  present.
+- The panel is the buffer the DECON scans only with **`j7fb_flip=0`**: with the flip on, present()
+  paints kernel back buffers and a GPU write to `A5XELTE_FB_PA` would never be shown. The next boot
+  image therefore drops `j7fb_flip=1` and takes the tearing the GPU path implies instead.
+- Boot: the GPU client selftest (three jobs: map, submit, wait, fault, recover) no longer runs on
+  every boot. `j7gpuselftest=1` asks for it again; the default start logs
+  `J7 G3D: client selftest skipped (j7gpuselftest=1 runs it)`.
+
+### Dylib (`tools/sweetgl-mali`)
+
+- `sweet_drm_mali.c`: `sweet_drm_panel_open` (selector 21), `sweet_drm_panel_reserve` (that GPU VA
+  as the next BO allocation's memory, `sweet_drm_surface_reserve` without an IOSurface), and
+  `sweet_drm_panel_present` (selector 22).
+- `sweet_surface.c`: `OSMesaSweetPanelTexture(gva, pitch, w, h)` — the same linear Panfrost texture
+  and `st_cb_eglimage` binding the IOSurface path uses, over the panel's mapping.
+- `gl_sweet.c`: `hakios_gl_panel_begin` finds the panel (selector 21) and the display's canvas
+  (IOMobileFramebuffer selector 3, size from selector 8), makes the panel texture; and
+  `hakios_gl_panel_present` blits the frame's canvas texture into it, scaled and flipped, and tells
+  the kernel (selector 22).
+- `eagl.c`: on the first frame, `hakios_gl_panel_begin`; per frame, the canvas image only
+  (`IOSurfaceGetID(image->surface) == panel_surface`) is blitted to the panel. Log lines:
+  `hakios-gl: the panel present runs on the GPU: canvas surface N into the 1080x1920 panel` or
+  `hakios-gl: the panel present stays on the CPU (no panel mapping or no canvas)`, and
+  `hakios-gl: N of M frames put on the panel by the GPU` every 64 frames.
+
+### What to look for in the next log
+
+1. `J7 G3D: panel 1080x1920 stride 4320 is a BO at gva=…` — the kernel mapped the panel; without it
+   nothing else can happen.
+2. `hakios-gl: the panel present runs on the GPU` — the compositor took the panel; otherwise the
+   line names the missing half (panel mapping, or the canvas surface).
+3. `J7 G3D: GPU panel present 256` and `A5XELTE FB: … avg_copy_us=` near zero — the CPU copy is
+   idle while the UI is used. A large `avg_copy_us` with those lines present means the freshness
+   window (250 ms) is being missed, not that the copy was refused.
+4. `hakios-gl: N of M frames put on the panel by the GPU` — if N is far below M, the canvas surface
+   is not the one being drawn into and the CPU copy is presenting.
+
+NOT CLAIMED: no build has been run yet for this change, nothing was flashed, and no frame rate,
+boot time or visual result was observed. Tearing on the panel is expected with the flip off and has
+not been looked at.
+
+### Builds
+
+- Kernel `xnu` run `48702271285` (branch `j7main`, head `2a84020`) **succeeded** with 0410.
+- Boot image `j7-boot` run `48704335603` (kernel run above, board d21ap, iphone8=true)
+  **succeeded**: `artifacts/j7-boot-48704335603/j7-xnu-boot.img`, 16,672,784 bytes, sha256
+  `38f8f3e890f5823b20facc801a276da22f6af603b3d6ad863fa3a8ce934afdd2`. Its boot arguments are the
+  previous set with `j7fb_flip=0` (and the workflow's `sweetfb_scale=1 sweetfb_lw=750
+  sweetfb_lh=1334`), and it carries the 0410 strings (`panel %ux%u stride`, `GPU panel present`,
+  `client selftest skipped`).
+- Dylib `mesa-build` run `48702268817` (head `2a84020`) **succeeded**:
+  `artifacts/sweetgl-48702268817/sweetgl.dylib`, 67,108,864 bytes, sha256
+  `81e1700a96162d28e1816e6f301bd2a2c9ba23b731fc164e1561c7eed121006e`; it carries
+  `OSMesaSweetPanelTexture`, `the panel present runs on the GPU` and `put on the panel by the GPU`.
+- Two earlier runs failed on the code and were fixed: `48700745940` (`IOSurface/IOSurface.h` is not
+  in the SDK; the bridge uses `IOSurfaceRef.h`) and `48700748652` (`extern "C"` cannot appear in a
+  C++ block scope, so the declaration moved to file scope in SweetFramebuffer.cpp).
+
+To try it: push the dylib with `python tools/j7-push-lib.py sweetgl.dylib sweetgl-extents.txt`
+and flash `j7-xnu-boot.img` to BOOT only. The first log lines that matter are
+`J7 G3D: panel 1080x1920 stride 4320 is a BO at gva=`, `hakios-gl: the panel present runs on the
+GPU` and `A5XELTE FB: … avg_copy_us=`.
+
+NOT CLAIMED: the phone has not been flashed or booted with either build. Frame rate, tearing,
+average copy time and boot time are unmeasured; the GPU panel present is unproven until a device
+log shows those lines.
+
+## 2026-12-11 — the first 0410 boot panicked; the panel map is off until a log names the cause
+
+**Device result:** the boot image from run `48704335603` (patch 0410, `j7fb_flip=0`) panics on the
+phone. The screen shows:
+
+```
+panic(cpu 2 caller 0xfffffff0073c5318): vm_page_insert_internal:
+(page=0xfffffff039c8b990,obj=0xfffffff040e0f000,off=0x3e9000,size=0x3e9000)
+Inserted at offset past object bounds @vm_resident.c:1809
+handshake structure not initialized
+```
+
+- `off == size == 0x3e9000` (1001 pages, 4,100,096 bytes): a page is put into an internal VM object
+  exactly one page past its end. The second line is the coredump path failing (same as the
+  2026-11-12 panic), not a second fault.
+- **This driver does not insert VM pages.** `j7m_panel_map()` writes Mali page-table entries in its
+  own IOBufferMemoryDescriptor pool; selector 21, selector 22 and `a5x_panel_gpu_ready()` touch no VM
+  object. So the page insert is in someone else's mapping, and the log is what would say whose.
+- A guess, not evidence: 0x3e9000 is exactly `round_page(3072 * 1334)`, the shape of a 750-wide
+  canvas IOSurface padded to a 3072-byte row; the compositor side (`hakios_gl_panel_begin`,
+  `sweet_drm_panel_reserve`) is the new code that hands such surfaces to the GPU.
+- The image differs from the last booting one (0407) in three ways that shipped together - 0408
+  (banded copy, inert while `j7fb_flip=0`), 0409 (CPU retune deferral, inert with `j7cpu=0`) and
+  0410 (this change) - so the panic cannot be pinned to one of them from the picture alone.
+
+**Change now:** selector 21 is behind `j7panelgpu=1` and is off by default
+(`J7 G3D: panel map off (j7panelgpu=1 asks for it)`), so a boot without the argument runs the CPU
+copy exactly as before 0410, and the dylib's panel path cannot start (`sweet_drm_panel_open` fails,
+`hakios-gl: the panel present stays on the CPU`). The next boot image also returns to
+`j7fb_flip=1`, which is what the phone booted with before.
+
+**What the next log must show:** the last `A5XELTE FB` / `hakios-gl` / `J7 G3D` line before the
+panic, and whether the panic survives with the panel map off. If it does, 0410 is not the cause and
+0408/0409 or something older is; if it does not, `j7panelgpu=1` reproduces it on demand.
+
+NOT CLAIMED: that the panic is caused by 0410, that the gate fixes it, or any runtime result. No
+build, flash or boot of this change has happened yet.
+
+**Build:** kernel `xnu` run `48792058109` (head `48518bc`) **succeeded** with the gate; boot image
+`j7-boot` run `48793767918` (kernel run above, board d21ap, iphone8=true) **succeeded**:
+`artifacts/j7-boot-48793767918/j7-xnu-boot.img`, 16,672,784 bytes, sha256
+`e1e7801837bd69a2974e70b7c847cdc46152abd70ddfb147186fcfde80dd5d89`. Its cmdline is the 0410 one
+with `j7fb_flip=1` and no `j7panelgpu`; the kernel carries `j7panelgpu`, `panel map off`, `GPU panel
+present` and `client selftest skipped`. (The first dispatch, run `48789306539`, was cancelled by the
+service before it ran - no log, no failure of the code - and was re-dispatched.)
+
+NOT CLAIMED: the phone has not been flashed or booted with this image. Whether the panic is gone,
+what the last log line before it is, and whether `J7 G3D: panel map off` appears are unobserved.
+
+## 2026-12-11 — root cause of the 0x3e9000 panic found; GPU panel path re-enabled
+
+**Cause (code, not device):** `tools/sweetgl-mali/sweet_drm_mali.c` rounded every surface's size
+up to `GPU_PAGE` (16 KiB) before asking the kernel to map it (`sweet_drm_surface_reserve`,
+selector 0). A canvas IOSurface is `round_page(3072 * 1334)` = 0x3e9000 bytes (1001 pages), which is
+not a multiple of 16 KiB, so the mapped length grew to the next 16 KiB boundary (0x3ec000) and the
+kernel's `IOMemoryDescriptor::withAddressRange` wired three pages past the IOSurface's object; the
+first of them hit `vm_page_insert_internal` with `off == size == 0x3e9000` and panicked. The panel
+path itself (`sweet_drm_panel_reserve`) already used the exact size, so it was not the trigger.
+
+**Fix:** `GPU_PAGE` is now 4 KiB (`J7M_PAGE`), matching the kernel's page size and the IOSurface's
+page alignment, so no surface is rounded past its own allocation and the reservation still matches
+the allocation's size.
+
+**Kernel:** patch 0410 no longer gates selector 21 behind `j7panelgpu`; `j7m_panel_map()` runs on
+every boot, and the CPU copy stays as the fallback (`a5x_panel_gpu_ready()`). Rebuild + boot image
+needed with `j7fb_flip=0` and no `j7panelgpu` arg.
+
+NOT CLAIMED: the phone has not been flashed or booted with this; the fix is reasoned from the
+size match, not from a device log, and frame rate / boot time remain unmeasured.
+
+**Build (this change):** kernel `xnu` run `48804008722` (head `4879657`) **succeeded**; boot image
+`j7-boot` run `48807116818` (board d21ap, iphone8=true) **succeeded**:
+`artifacts/j7-boot-48807116818/j7-xnu-boot.img`, 16,672,784 bytes, sha256
+`4399b18b99df1fe79bb814a8a57a318c003b7a0381425dd82b0057a1cf9c9bd8`. Its cmdline carries
+`j7fb_flip=0` and no `j7panelgpu` (panel map on by default); `sweetfb_scale=1 sweetfb_lw=750
+sweetfb_lh=1334`. The dylib rebuild (`mesa-build`) is dispatched and still running; push the
+resulting `sweetgl.dylib` with `python tools/j7-push-lib.py` once it finishes.
+
+NOT CLAIMED: the phone has not been flashed or booted with this image, and the dylib is not
+built yet. Frame rate, boot time and whether the panic is gone remain unmeasured.

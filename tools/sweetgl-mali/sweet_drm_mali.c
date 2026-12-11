@@ -37,7 +37,7 @@
 #include "drm-uapi/panfrost_drm.h"
 #include "sweet_drm_mali.h"
 
-#define GPU_PAGE   0x4000u          /* the kernel wires whole CPU pages (16 KiB) */
+#define GPU_PAGE   0x1000u          /* the kernel's page (4 KiB); IOSurfaces are page-aligned, so no rounding past their end */
 #define MAX_BOS    4096u
 #define MAX_SYNCOBJ 1024u
 
@@ -46,6 +46,7 @@ struct sbo {
     uint64_t gva, size;
     int used;
     int cpu;        /* the CPU has mapped it (sweet_drm_bo_map): the kernel's cache passes must cover it */
+    int surface;    /* the memory is an IOSurface's, not ours: it is not unmapped when the BO goes */
 };
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -151,6 +152,12 @@ set_gpu_only(uint64_t gva, uint64_t gpu_only)
 
 #define MAX_BO_BYTES (64ull << 20)  /* what the kernel's map selector takes (0310, 0311) */
 
+/* An IOSurface's memory waiting to be an allocation (sweet_drm_surface_reserve, below). */
+static uint32_t surface_pending;
+static uint64_t surface_gva;
+static uint32_t surface_taken;
+static void bo_close(uint32_t handle);
+
 /* How much memory the tiler heap gets (MiB, SWEET_HEAP_MB overrides). The S7 port's 32 works. */
 static uint64_t
 heap_cap(void)
@@ -186,6 +193,24 @@ bo_create(uint32_t size, uint32_t flags, uint32_t *handle, uint64_t *gva, uint64
     }
     if (size == 0 || len > MAX_BO_BYTES) {
         return -EINVAL;
+    }
+    /* the IOSurface the GL layer reserved: this allocation is that memory, if it fits */
+    if (surface_pending) {
+        uint32_t h = surface_pending;
+        struct sbo *s = bo_get(h);
+        surface_pending = 0;
+        if (s && len <= s->size) {
+            surface_taken = 1;
+            *handle = h;
+            *gva = s->gva;
+            *out_size = s->size;
+            sweet_drm_log("sweet_drm: IOSurface %u KiB as a BO at %llx", (unsigned)(s->size / 1024),
+                (unsigned long long)s->gva);
+            return 0;
+        }
+        if (s) {
+            bo_close(h);        /* asked for more than the surface holds: not this one */
+        }
     }
     uint32_t h = 0;
     for (uint32_t i = 0; i < MAX_BOS; i++) {
@@ -225,8 +250,160 @@ bo_close(uint32_t handle)
     }
     uint64_t in = b->gva;
     IOConnectCallScalarMethod(conn, 1, &in, 1, NULL, NULL);
-    munmap(b->mem, b->size);
+    if (!b->surface) {
+        munmap(b->mem, b->size);        /* an IOSurface's memory belongs to it, not to the GPU */
+    }
     memset(b, 0, sizeof(*b));
+}
+
+/* ---- an IOSurface's memory as a BO (sweet_surface.c) -------------------------------------------------
+ *
+ * The GL layer asks for a texture whose storage is a CoreAnimation surface. There is no dma-buf here, so the
+ * surface's own memory is what the kernel maps into the GPU (selector 0, as for every BO), and the next BO
+ * allocation is told to be that mapping instead of fresh memory: the handle, its GPU address and its size come
+ * back to Mesa exactly as they do for an ordinary BO, and nothing is copied.
+ *
+ * The reservation is one shot and is only taken by an allocation that fits. If Panfrost serves the allocation
+ * from its own BO cache instead, the reservation is still there and sweet_drm_surface_drop() throws it away;
+ * the caller then copies as it did before. `surface_taken` and `surface_gva` let it check what it got.
+ */
+int
+sweet_drm_surface_reserve(void *mem, unsigned long long size)
+{
+    uint64_t len = ((uint64_t)size + GPU_PAGE - 1) & ~(uint64_t)(GPU_PAGE - 1);
+    uint32_t h = 0;
+
+    /* the kernel maps whole pages: the memory has to start on one, and the GPU has to be reachable */
+    if (!conn || !mem || len == 0 || len > MAX_BO_BYTES || ((uintptr_t)mem & (GPU_PAGE - 1)) != 0) {
+        return 0;
+    }
+    pthread_mutex_lock(&lock);
+    for (uint32_t i = 0; i < MAX_BOS; i++) {
+        if (!bos[i].used) {
+            h = i + 1;
+            break;
+        }
+    }
+    if (!h) {
+        pthread_mutex_unlock(&lock);
+        return 0;
+    }
+    uint64_t in[2] = { (uint64_t)(uintptr_t)mem, len }, out[1] = { 0 };
+    uint32_t n = 1;
+    if (IOConnectCallScalarMethod(conn, 0, in, 2, out, &n) != KERN_SUCCESS || out[0] == 0) {
+        pthread_mutex_unlock(&lock);
+        return 0;
+    }
+    bos[h - 1] = (struct sbo){ .mem = mem, .gva = out[0], .size = len, .used = 1, .cpu = 1, .surface = 1 };
+    set_gpu_only(out[0], 0);     /* the display and the CPU read it: the cache passes must cover it */
+    surface_pending = h;
+    surface_gva = out[0];
+    surface_taken = 0;
+    pthread_mutex_unlock(&lock);
+    return 1;
+}
+
+/* The GPU address of the reserved surface, and whether an allocation took it. */
+uint64_t
+sweet_drm_surface_gva(void)
+{
+    return surface_gva;
+}
+
+int
+sweet_drm_surface_taken(void)
+{
+    return surface_taken != 0;
+}
+
+/* The allocation did not take the reservation: give the handle and its GPU mapping back. */
+void
+sweet_drm_surface_drop(void)
+{
+    pthread_mutex_lock(&lock);
+    if (surface_pending) {
+        sweet_drm_log("sweet_drm: the surface was not taken by a BO (cache hit); copying as before");
+        bo_close(surface_pending);
+        surface_pending = 0;
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+/* ---- the panel as the compositor's render target -------------------------------------------------
+ *
+ * AppleCLCD::present() scaled the 750x1334 canvas into the 1080x1920 panel on the CPU.  The GPU can
+ * do that when the panel's memory is a BO in its address space: the kernel maps it and answers with
+ * the GPU VA (A5XELTEGPU selector 21), the next allocation is told to BE that memory, and selector
+ * 22 says the panel is fresh, which is what keeps the kernel's copy out of the way.  No answer
+ * from either leaves the CPU copy in charge, exactly as before.
+ */
+static uint64_t panel_gva, panel_size;
+static int panel_asked;
+
+int
+sweet_drm_panel_open(uint64_t *gva, uint64_t *size, unsigned *stride, unsigned *width, unsigned *height)
+{
+    int ok;
+
+    pthread_mutex_lock(&lock);
+    if (!conn) {
+        connect_dev();
+    }
+    if (!panel_asked) {
+        uint64_t out[4] = { 0, 0, 0, 0 };
+        uint32_t n = 4;
+
+        panel_asked = 1;
+        if (conn && IOConnectCallScalarMethod(conn, 21, NULL, 0, out, &n) == KERN_SUCCESS &&
+            n == 4 && out[0] && out[1] && out[2] && out[3]) {
+            panel_gva = out[0];
+            panel_size = out[1] * out[3];
+            *stride = (unsigned)out[1];
+            *width = (unsigned)out[2];
+            *height = (unsigned)out[3];
+        }
+    }
+    ok = panel_gva != 0;
+    if (ok) {
+        *gva = panel_gva;
+        *size = panel_size;
+    }
+    pthread_mutex_unlock(&lock);
+    return ok;
+}
+
+int
+sweet_drm_panel_reserve(uint64_t gva, uint64_t size)
+{
+    uint32_t h = 0;
+
+    if (gva == 0 || size == 0 || size > MAX_BO_BYTES) {
+        return 0;
+    }
+    pthread_mutex_lock(&lock);
+    for (uint32_t i = 0; i < MAX_BOS; i++) {
+        if (!bos[i].used) {
+            h = i + 1;
+            break;
+        }
+    }
+    if (h) {
+        /* no CPU mapping: the memory is the display's, and the GPU address is already the mapping */
+        bos[h - 1] = (struct sbo){ .mem = NULL, .gva = gva, .size = size, .used = 1, .cpu = 1, .surface = 1 };
+        surface_pending = h;
+        surface_gva = gva;
+        surface_taken = 0;
+    }
+    pthread_mutex_unlock(&lock);
+    return h != 0;
+}
+
+void
+sweet_drm_panel_present(void)
+{
+    if (conn) {
+        IOConnectCallScalarMethod(conn, 22, NULL, 0, NULL, NULL);
+    }
 }
 
 void *

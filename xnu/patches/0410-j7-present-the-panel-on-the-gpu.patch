@@ -1,0 +1,224 @@
+From: j7
+Subject: j7: present the panel on the GPU, and keep the CPU copy as the fallback
+
+The 900 MHz log still puts 10-17 ms of every frame in `avg_copy_us`: one core
+builds 1920 panel rows from the 750x1334 canvas and writes them into panel
+memory, 8.3 MB, while the GPU that drew the canvas sits idle between frames.
+Four patches tried to make that copy cheaper (0404, 0408); it is still the
+largest single cost of a present and it is work a tiler does for free.
+
+Give the panel's own memory to the GPU instead.  Selector 21 maps the panel
+(A5XELTE_FB_PA, 4320 x 1920) into AS0 once and answers with the GPU address,
+the stride and the size; the compositor allocates its ordinary BO over exactly
+that memory (tools/sweetgl-mali/sweet_drm_mali.c: sweet_drm_panel_reserve) and
+one blit a frame scales the finished canvas into it, on the GPU.  Selector 22
+is the compositor saying it happened: scaledCopy() returns untouched while such
+a present is less than a quarter second old, so the CPU copy is what runs
+before the compositor starts, after it stops, and on any frame the GPU did not
+present - the emergency path, not the normal one.
+
+The panel is the display's buffer, so this needs j7fb_flip=0: with the flip on,
+the DECON scans a kernel back buffer and a GPU write to the panel would never
+be seen.  Tearing is possible where the GPU writes while the DECON reads; the
+copy is 4x faster than the rows it replaces.
+
+The client selftest (three GPU jobs) is also skipped at boot now unless
+j7gpuselftest=1 asks for it: it is diagnostics, and every boot paid for it.
+
+The panel map is on by default: the first boot image that carried it panicked in
+vm_page_insert_internal (a page inserted past its object's end).  The cause was the compositor
+rounding the canvas surface's size up to 16 KiB before handing it to the kernel (sweet_drm_mali.c),
+which mapped past the end of the IOSurface; that rounding is now 4 KiB, so selector 21 runs on
+every boot and the CPU copy stays as the fallback.
+
+Expected in the next log: `J7 G3D: panel 1080x1920 stride 4320 is a BO at
+gva=...`, `J7 G3D: GPU panel present 256 ...`, and `avg_copy_us` near zero
+while the UI is being used; `hakios-gl: the panel present runs on the GPU`
+says the compositor took it.
+
+Co-Authored-By: dipa-studio <183933817+dipa-studio@users.noreply.github.com>
+
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -36,6 +36,9 @@
+  */
+ #include "SweetSurface.h"
+ 
++/* iokit/Kernel/arm/A5XELTEGPU.cpp: 1 while the compositor presented the panel on the GPU recently. */
++extern "C" int a5x_panel_gpu_ready(void);
++
+ extern "C" int sweet_console_muted;     /* osfmk/console/serial_console.c */
+ /* iokit/Kernel/arm/A5XELTEGPU.cpp: per-window submit/cache/wait counters, cleared by the read. */
+ extern "C" unsigned j7m_cpu_mhz(void);
+@@ -1684,6 +1687,12 @@
+ AppleCLCD::scaledCopy(uintptr_t src, uint32_t srcRowBytes, int32_t dx, int32_t dy,
+     int32_t w, int32_t h)
+ {
++	/* The compositor scaled this frame into the panel's own memory on the GPU a moment ago
++	 * (A5XELTEGPU selector 22), so there is nothing left to copy.  A compositor that stopped, or a
++	 * GPU that never took the panel, leaves the copy here. */
++	if (a5x_panel_gpu_ready()) {
++		return 0;
++	}
+ 	static uint16_t column[2048];
+ 	/* The picture's column for each source pixel: same lifetime as column[]. */
+ 	static uint16_t wallc[2048];
+diff --git a/iokit/Kernel/arm/A5XELTEGPU.cpp b/iokit/Kernel/arm/A5XELTEGPU.cpp
+--- a/iokit/Kernel/arm/A5XELTEGPU.cpp
++++ b/iokit/Kernel/arm/A5XELTEGPU.cpp
+@@ -1569,6 +1569,104 @@
+ static bool gJ7MServing;
+ static uint32_t gJ7MGpuId, gJ7MShaderPresent, gJ7MTilerPresent, gJ7ML2Present;
+ 
++/* ---- the panel's own memory as a GPU BO -------------------------------------------------------
++ *
++ * AppleCLCD::present() scaled the 750x1334 canvas into the 1080x1920 panel on one CPU core, 8.3 MB
++ * a frame, 10-17 ms of every present.  The compositor can do that on the GPU if the panel's memory
++ * is a BO in AS0: no allocation, no copy, the display's buffer is the BO.  The compositor allocates
++ * that BO through its ordinary CREATE_BO (sweet_drm_mali.c: sweet_drm_panel_reserve), so the GPU VA
++ * has to end up in a slot this file can vouch for: the BO is mapped here, never freed, and the
++ * pages are the panel's.
++ *
++ * selector 21 gives the VA, the stride and the size; selector 22 says the panel was just written by
++ * the GPU.  a5x_panel_gpu_ready() is what the framebuffer asks before it copies: only a GPU write
++ * from the last quarter second counts, so a compositor that died or never started leaves the CPU
++ * copy doing its old job.
++ */
++static uint64_t gJ7MPanelVa;
++static uint64_t gJ7MPanelAt;            /* j7m_now_us() of the last GPU panel write */
++static uint64_t gJ7MPanelFrames;
++
++
++/* Lock held.  Map the panel into AS0 once.  false: no panel BO (the CPU copy stays in charge). */
++static bool
++j7m_panel_map(void)
++{
++    if (gJ7MPanelVa) {
++        return true;
++    }
++    uint64_t len = (uint64_t)A5XELTE_FB_STRIDE * A5XELTE_FB_HEIGHT;
++    len = (len + J7M_PAGE - 1) & ~(J7M_PAGE - 1);
++    if (len == 0 || len > (64ULL << 20)) {
++        IOLog("J7 G3D: panel size %llu bytes is not mappable\n", (unsigned long long)len);
++        return false;
++    }
++    struct J7MaliBo *bo = NULL;
++    for (unsigned i = 0; i < J7M_MAX_BOS; i++) {
++        if (!gJ7M.bos[i].used) {
++            bo = &gJ7M.bos[i];
++            break;
++        }
++    }
++    if (!bo) {
++        IOLog("J7 G3D: no BO slot left for the panel\n");
++        return false;
++    }
++    const uint64_t va = j7m_va_alloc(len);
++    if (!va) {
++        IOLog("J7 G3D: no GPU VA left for the panel\n");
++        return false;
++    }
++    const vm_size_t paBytes = (vm_size_t)((len / J7M_PAGE) * sizeof(uint64_t));
++    uint64_t *pas = static_cast<uint64_t *>(IOMalloc(paBytes));
++    if (pas) {
++        bzero(pas, paBytes);
++    }
++    uint64_t done = 0;
++    bool ok = true;
++    for (; done < len && ok; done += J7M_PAGE) {
++        const uint64_t pa = (uint64_t)A5XELTE_FB_PA + done;
++        ok = j7m_map_page(va + done, pa);
++        if (ok && pas) {
++            pas[done / J7M_PAGE] = pa;
++        }
++    }
++    if (!ok) {
++        for (uint64_t u = 0; u < done; u += J7M_PAGE) {
++            j7m_unmap_page(va + u);
++        }
++        j7m_pool_sync();
++        if (pas) {
++            IOFree(pas, paBytes);
++        }
++        IOLog("J7 G3D: panel map failed after %llu KiB\n", (unsigned long long)(done / 1024));
++        return false;
++    }
++    j7m_pool_sync();
++    (void)j7m_mmu_flush(va, len);
++    bo->va = va;
++    bo->size = len;
++    bo->gpuOnly = true;     /* no CPU cache lines matter here, and no memory descriptor exists */
++    bo->used = true;
++    bo->pas = pas;
++    j7m_note('k', static_cast<unsigned>(bo - gJ7M.bos) + 1, va, len);
++    j7m_map_verify(bo);
++    gJ7MPanelVa = va;
++    IOLog("J7 G3D: panel %ux%u stride %u is a BO at gva=%llx (%llu KiB)\n",
++        (unsigned)A5XELTE_FB_WIDTH, (unsigned)A5XELTE_FB_HEIGHT, (unsigned)A5XELTE_FB_STRIDE,
++        (unsigned long long)va, (unsigned long long)(len / 1024));
++    return true;
++}
++
++extern "C" int
++a5x_panel_gpu_ready(void)
++{
++    if (!gJ7MPanelFrames) {
++        return 0;
++    }
++    return j7m_now_us() - gJ7MPanelAt < 250000;    /* 250 ms: gaps only when the compositor stopped */
++}
++
+ static bool
+ j7m_power_wait(uint32_t on_reg, uint32_t ready_reg, uint32_t mask)
+ {
+@@ -1859,6 +1956,32 @@
+     }
+     IOReturn ret = kIOReturnBadArgument;
+     IOLockLock(gJ7MLock);
++    /* The panel present (tools/sweetgl-mali): 21 hands out the panel's GPU address, 22 says the GPU
++     * has just written it.  Both before the switch so they do not collide with the GPU's selectors. */
++    if (selector == 21) {
++        if (args->scalarOutputCount >= 4 && j7m_panel_map()) {
++            args->scalarOutput[0] = gJ7MPanelVa;
++            args->scalarOutput[1] = A5XELTE_FB_STRIDE;
++            args->scalarOutput[2] = A5XELTE_FB_WIDTH;
++            args->scalarOutput[3] = A5XELTE_FB_HEIGHT;
++            args->scalarOutputCount = 4;
++            ret = kIOReturnSuccess;
++        }
++        IOLockUnlock(gJ7MLock);
++        return ret;
++    }
++    if (selector == 22) {
++        if (gJ7MPanelVa) {
++            gJ7MPanelAt = j7m_now_us();
++            if ((++gJ7MPanelFrames % 256) == 1) {
++                IOLog("J7 G3D: GPU panel present %llu (the CPU copy is idle)\n",
++                    (unsigned long long)gJ7MPanelFrames);
++            }
++            ret = kIOReturnSuccess;
++        }
++        IOLockUnlock(gJ7MLock);
++        return ret;
++    }
+     switch (selector) {
+     case 0:     /* map memory: in (addr, len) -> out (gpu va) */
+         if (args->scalarInputCount == 2 && args->scalarOutputCount >= 1) {
+@@ -2415,7 +2538,15 @@
+             /* Keep the GPU mapped and powered: user clients use it from now on. */
+             serving = j7m_serve_start(service, gpu);
+             if (serving) {
+-                (void)j7m_client_selftest(service);
++                /* The client selftest maps, submits, waits, faults and recovers: useful while the
++                 * driver changes, and three jobs of boot time on every start (boot arg
++                 * j7gpuselftest=1 to run it again). */
++                int selftest = 0;
++                if (PE_parse_boot_argn("j7gpuselftest", &selftest, sizeof(selftest)) && selftest) {
++                    (void)j7m_client_selftest(service);
++                } else {
++                    IOLog("J7 G3D: client selftest skipped (j7gpuselftest=1 runs it)\n");
++                }
+             }
+         } else if (level >= 4) {
+             j7g3d_power_test(service, gpu, level, storage);

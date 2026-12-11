@@ -17,11 +17,25 @@ const char *hakios_gl_library(void);                           /* for the log */
  * texture is in the surface, what is in the surface is what the texture shows, and nobody copies.
  * For a library whose driver can do that (a GPU's) and a surface it can do it with. 0: not
  * done; the texture is to be filled and read back with OpenGL ES calls.
+ *
+ * The surface's memory is given as the caller has it: BASE, SIZE bytes of it, PITCH bytes a row,
+ * WIDTH x HEIGHT blue-first pixels. The texture must have storage of that size already.
  */
-int hakios_gl_surface_texture(struct hakios_gl *gl, uint32_t surface);
+int hakios_gl_surface_texture(struct hakios_gl *gl, uint32_t surface, void *base, unsigned long long size,
+	unsigned pitch, unsigned width, unsigned height);
 
 /* (Galaxy S7 port) The GPU has drawn into that surface's memory: wait for it, and make it visible to the CPU and the display. */
 void hakios_gl_surface_written(struct hakios_gl *gl, uint32_t surface);
+
+/*
+ * The panel present on the GPU (J7 port): the display's canvas is scaled into the panel's own
+ * memory by the GPU, once a frame, so the kernel's CPU copy has nothing to do.  Begin answers the
+ * panel's size and the canvas surface it comes from, and 0 when this cannot be done (no GPU, no
+ * panel mapping): the CPU copy stays in charge then.  Present blits SOURCE_TEXTURE, WIDTH x HEIGHT,
+ * into the panel and tells the kernel it is fresh.
+ */
+int hakios_gl_panel_begin(struct hakios_gl *gl, unsigned *width, unsigned *height, uint32_t *surface);
+int hakios_gl_panel_present(struct hakios_gl *gl, unsigned source_texture, int width, int height);
 
 /*
  * CoreAnimation draws a layer's pixels with one of ninety "functions" (a fragment shader each); these

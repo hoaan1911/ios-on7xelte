@@ -312,6 +312,9 @@ struct eagl {
 	uint64_t upload_bytes, began, attaching, flushing;
 	/* everything so far */
 	unsigned frames, shaders, programs, errors, shared, refused;
+	unsigned mirrored;              /* IOSurface textures the GPU blits the frame into (blit_targets) */
+	unsigned gpu_surfaces;          /* IOSurface textures the GPU drew or sampled directly */
+	unsigned cpu_surfaces;          /* ... and the ones the CPU had to copy (the emergency path) */
 	uint64_t all_calls, all_draws, all_triangles, readback_us, wait_us, attach_us, flush_us, frame_us;
 	unsigned most_calls, most_triangles;
 	const char *sources[256];       /* the text of the shaders being made, by name (modulo this) */
@@ -341,6 +344,12 @@ static struct eagl *contexts[8];
 static uint32_t slot_calls[SLOTS];
 static int check_errors = 1;            /* ask the library for an error after every call (the first frames) */
 static int share_surfaces = 1;          /* boot-arg glcopy=1: 0 */
+/*
+ * The GPU is the renderer; the CPU copy is the emergency path, for a surface the GPU cannot address
+ * (softpipe, a refused allocation, an alpha-first or deep surface). Boot-arg glgpu=1 writes one line
+ * for each surface that falls back, and why, instead of counting it silently.
+ */
+static int gpu_report = 1;              /* boot-arg glgpu=0: only count the fallbacks, do not name them */
 /*
  * A frame is not drawn into its surface's memory but into a texture of the library's own, and the
  * GPU copies it into the surface at the frame's end (one blit; the display's driver waits for that
@@ -500,13 +509,20 @@ summary(struct eagl *e)
 {
 	unsigned frames = e->frames ? e->frames : 1;
 
+		unsigned gpu = e->gpu_surfaces, cpu = e->cpu_surfaces;
+	unsigned on_the_gpu = gpu + cpu != 0 ? (unsigned)((uint64_t)gpu * 100 / (gpu + cpu)) : 0;
+
 	say("hakios-gl: after %u frames: %llu calls, %llu draws and %llu triangles a frame on average; the most in one: "
 	    "%u calls, %u triangles; %llu us a frame, of which %llu handing the commands on, %llu waiting for the picture "
 	    "to be drawn and %llu copying it out, and before each %llu making textures of IOSurfaces; %u IOSurfaces were "
-	    "the textures' memory, %u had to be copied; %u shaders, %u programs; biggest texture %u x %u; %u errors\n",
+	    "the textures' memory (%u of them copied into by the GPU), %u had to be copied; %u shaders, %u programs; "
+	    "biggest texture %u x %u; %u errors\n",
 	    e->frames, e->all_calls / frames, e->all_draws / frames, e->all_triangles / frames, e->most_calls,
 	    e->most_triangles, e->frame_us / frames, e->flush_us / frames, e->wait_us / frames, e->readback_us / frames,
-	    e->attach_us / frames, e->shared, e->refused, e->shaders, e->programs, widest_texture, tallest_texture, e->errors);
+	    e->attach_us / frames, e->shared, e->mirrored, e->refused, e->shaders, e->programs, widest_texture, tallest_texture,
+	    e->errors);
+	say("hakios-gl: the GPU had %u of the %u IOSurface textures (%u%%), the CPU copied %u\n", gpu, gpu + cpu,
+	    on_the_gpu, cpu);
 	for (unsigned i = 0; i < sizeof(formats) / sizeof(formats[0]) && formats[i].count; i++) {
 		say("hakios-gl:   textures: %s %#x/%#x/%#x: %u times, up to %u x %u\n", formats[i].how, formats[i].internal,
 		    formats[i].format, formats[i].type, formats[i].count, formats[i].widest, formats[i].tallest);
@@ -644,27 +660,50 @@ surface_mirrored(struct eagl *e, struct image *image)
 	}
 	glBindTexture(GL_TEXTURE_2D, (GLuint)bound);
 	e->shared++;
+	e->mirrored++;
+	e->gpu_surfaces++;
 	return true;
 }
 
 /*
  * Make a texture, which is bound, of its IOSurface's own memory, if that is what is asked for
  * (the whole of a surface of blue-first pixels, the same way up) and the library can do it.
+ * A surface the GPU cannot take is the emergency path, and says why when glgpu=1 is in the
+ * boot arguments: it is then copied by the CPU (surface_to_texture).
  */
 static bool
 surface_shared(struct eagl *e, struct image *image)
 {
 	IOSurfaceRef surface = image->surface;
+	const char *why = NULL;
 
-	if (!share_surfaces || image->invert || image->alpha_first || image->format != GL_BGRA || image->type != GL_UNSIGNED_BYTE ||
-	    image->plane != 0 || (size_t)image->width != IOSurfaceGetWidth(surface) ||
-	    (size_t)image->height != IOSurfaceGetHeight(surface) ||
-	    !surface_zero_copy(e, surface, image->width, image->height)) {
+	if (!share_surfaces) {
+		why = "glcopy=1";
+	} else if (image->invert) {
+		why = "it is drawn upside down";
+	} else if (image->alpha_first) {
+		why = "its pixels are opacity first";
+	} else if (image->format != GL_BGRA || image->type != GL_UNSIGNED_BYTE) {
+		why = "its pixels are not blue-first bytes";
+	} else if (image->plane != 0) {
+		why = "it has planes";
+	} else if ((size_t)image->width != IOSurfaceGetWidth(surface) ||
+	    (size_t)image->height != IOSurfaceGetHeight(surface)) {
+		why = "its size is not the texture's";
+	} else if (!surface_zero_copy(e, surface, image->width, image->height)) {
+		why = "the GPU did not take its memory";
+	}
+	if (why != NULL) {
 		e->refused++;
+		if (gpu_report && e->refused <= 24) {
+			say("hakios-gl: surface %u (texture %u, %d x %d) goes to the CPU: %s\n", IOSurfaceGetID(surface),
+			    image->texture, image->width, image->height, why);
+		}
 		return false;
 	}
 	image->shared = true;
 	e->shared++;
+	e->gpu_surfaces++;
 	return true;
 }
 
@@ -762,6 +801,7 @@ bgra_to_deep(const uint8_t *in, IOSurfaceRef surface, GLsizei width, GLsizei hei
 static void
 surface_to_texture(struct eagl *e, struct image *image)
 {
+	e->cpu_surfaces++;
 	if (image->deep) {              /* (Galaxy S7 port) */
 		uint8_t *pixels = malloc((size_t)image->width * (size_t)image->height * 4);
 
@@ -1237,6 +1277,12 @@ frame_end(struct eagl *e, bool finished)
 	after = now_us();
 	e->in_frame = false;
 	e->frames++;
+	if (gpu_report && e->frames % 64 == 0 && e->gpu_surfaces + e->cpu_surfaces != 0) {
+		uint64_t gpu = e->gpu_surfaces, all = gpu + e->cpu_surfaces;
+
+		say("hakios-gl: frame %u: %llu IOSurface textures drawn on the GPU (%llu%%), %llu copied by the CPU\n",
+		    e->frames, gpu, gpu * 100 / all, all - gpu);
+	}
 	if (latency_lines) {
 		/* "tl: g FRAME began US ended US DRAWS": microseconds of mach_absolute_time (tools/latency.py) */
 		say("tl: g %u began %llu ended %llu %u\n", e->frames, e->began, after, e->draws);
@@ -4425,6 +4471,7 @@ install(void)
 			}
 		}
 		share_surfaces = strstr(arguments, "glcopy=1") == NULL;
+		gpu_report = strstr(arguments, "glgpu=0") == NULL;
 		blit_targets = strstr(arguments, "glblit=0") == NULL;
 		sync_frames = strstr(arguments, "glsync=0") == NULL;
 		if (strstr(arguments, "glwait=0") != NULL || (strstr(arguments, "glwait=1") == NULL && display_waits())) {

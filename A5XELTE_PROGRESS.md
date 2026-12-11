@@ -1988,3 +1988,14 @@ needed with `j7fb_flip=0` and no `j7panelgpu` arg.
 
 NOT CLAIMED: the phone has not been flashed or booted with this; the fix is reasoned from the
 size match, not from a device log, and frame rate / boot time remain unmeasured.
+
+**Build (this change):** kernel `xnu` run `48804008722` (head `4879657`) **succeeded**; boot image
+`j7-boot` run `48807116818` (board d21ap, iphone8=true) **succeeded**:
+`artifacts/j7-boot-48807116818/j7-xnu-boot.img`, 16,672,784 bytes, sha256
+`4399b18b99df1fe79bb814a8a57a318c003b7a0381425dd82b0057a1cf9c9bd8`. Its cmdline carries
+`j7fb_flip=0` and no `j7panelgpu` (panel map on by default); `sweetfb_scale=1 sweetfb_lw=750
+sweetfb_lh=1334`. The dylib rebuild (`mesa-build`) is dispatched and still running; push the
+resulting `sweetgl.dylib` with `python tools/j7-push-lib.py` once it finishes.
+
+NOT CLAIMED: the phone has not been flashed or booted with this image, and the dylib is not
+built yet. Frame rate, boot time and whether the panic is gone remain unmeasured.

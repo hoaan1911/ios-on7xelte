@@ -1731,3 +1731,65 @@ left to copy. Nothing of it is written, built or flashed, and no frame rate is c
 Still unflashed: `artifacts/j7-boot-45439583818/j7-xnu-boot.img` (0408 + 0409, `j7cpu=0`) and
 `artifacts/j7-boot-45439609732/j7-xnu-boot.img` (`j7cpu=1248`). Their expected log lines are in
 the sections above.
+
+## 2026-12-11 — CoreAnimation draws into its own surface (no readback)
+
+The EAGL layer already had the whole zero-copy design and asked for it: `hakios_gl_surface_texture()`
+in `eagl.c` (both `surface_shared()`, a surface that is shown, and `surface_mirrored()`, the mirror a
+frame is blitted into by the GPU at the frame's end). What it got back was "not done"
+(`gl_sweet.c: return 0`), so every frame was read back with the CPU and written into the surface, and
+the kernel copied that into the panel. That function is now written, on Panfrost:
+
+- `tools/sweetgl-mali/sweet_drm_mali.c` — an IOSurface's memory becomes a buffer object the way every
+  BO does: selector 0 maps it into the GPU, and the next allocation takes that mapping instead of
+  fresh memory (`sweet_drm_surface_reserve`/`_gva`/`_taken`/`_drop`). A surfaced BO is never
+  `munmap`ed, and it is left out of the "GPU only" cache policy, because the display reads it.
+- `tools/sweetgl-mali/patch-mesa.py` — appends `panfrost_resource_from_sweet_memory()` to
+  `pan_resource.c` (a linear texture of the surface's pitch over that BO; this is
+  `panfrost_resource_from_handle()` without the dma-buf import) and
+  `sweet_st_bind_surface_texture()` to `st_cb_eglimage.c` (points the bound `GL_TEXTURE_2D` at it, the
+  same steps `st_bind_egl_image()` takes for an EGL image). The BO cache is evicted first, or the
+  allocation would come back from it instead of the surface; the result is checked and thrown away if
+  it is not the surface's memory.
+- `tools/sweetgl-mali/sweet_surface.c` — the glue (`OSMesaSweetSurfaceTexture()`), compiled into
+  libOSMesa by `patch-osmesa.py`.
+- `tools/sweetgl-mali/eagl/{eagl.c,gl_sweet.c,hakios.gl.h}` — the surface's base, size and pitch are
+  handed over, and the mirror texture gets storage first (`glTexImage2D`), because only a texture
+  that has storage can be made to be the surface's memory.
+- `sweet_hw.c` — `sweet_hw_screen()`, so the glue can tell Panfrost from softpipe.
+
+Every step can refuse, and refusal is the old path: softpipe, a surface the GPU cannot address, a
+pitch Panfrost will not take, a texture with no storage. Then eagl.c copies as before.
+
+### Builds
+
+- **Library:** `mesa-build` run `48681036390` (branch `j7main`, head `c82fd62`) **succeeded** on the
+  first retry: the first run (`48679964231`) stopped on six `-Wmissing-prototypes` errors and nothing
+  else. Artifact `sweetgl-gpu-dylib`: `artifacts/sweetgl-48681036390/sweetgl.dylib`, 67,108,864 bytes
+  (the padded 64 MiB block), sha256 `8afd027772b6658bd9e5ee4cd8a02057788e4b0864afd66681cde8a8cf304c63`.
+  The four new symbols are in it (`_OSMesaSweetSurfaceTexture`, `_sweet_st_bind_surface_texture`,
+  `_panfrost_resource_from_sweet_memory`, `_sweet_drm_surface_reserve`).
+- **Kernel:** unchanged. The image is built from the same run as 0408/0409 (`45435896253`), because
+  the whole change is in the library. `j7-boot` run `48680211631`, branch `j7main`:
+  `artifacts/j7-boot-48680211631/j7-xnu-boot.img`, 16,672,784 bytes, sha256
+  `9a16611366ff7dacd37fee634e22a51f2a8e33545b7fa90b54c0d252aa69caac`. Same boot args as
+  `45439583818`, byte for byte (`j7cpu=0`, `j7gpuclk=900`, `a5fb_hz=60`, `sweetenv=…sweetgl.dylib`),
+  and the kernel payload is identical except a 64-byte trailer at the end of `embedded-kernel.Image`;
+  `panel copy across %u cores` and `retuning both clusters` are both in it.
+
+### How to try it, and what to read
+
+1. `python tools/j7-push-lib.py sweetgl.dylib sweetgl-extents.txt` with
+   `artifacts/sweetgl-48681036390/sweetgl.dylib` — the zero-copy path is in the library, not the
+   boot image.
+2. Flash `artifacts/j7-boot-48680211631/j7-xnu-boot.img` to BOOT only.
+3. In the log: `sweet_drm: IOSurface <n> KiB as a BO at <gva>` means the surface's memory is the
+   texture's and the CPU readback is gone. `sweet_drm: the surface was not taken by a BO (cache hit);
+   copying as before` means the old path, and the `avg_copy_us` in the `A5XELTE FB` windows stays
+   where it was. `sweet_hw: Panfrost screen created` must still be there.
+4. `glblit=0` in the cmdline is not needed: the mirror path is the default, and it is the one that
+   avoids the missing-content frames recorded at `blit_targets` in eagl.c.
+
+NOT CLAIMED: that anything here works on the phone. It compiles and links on the runner; it has not
+been run, flashed or measured. The GPU still does not render the system UI — this removes the CPU
+readback between the GL bridge and the surface, and that is all.

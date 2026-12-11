@@ -78,6 +78,9 @@ PAN_RESOURCE = r'''
 uint64_t sweet_drm_surface_gva(void);
 int sweet_drm_surface_taken(void);
 void sweet_drm_surface_drop(void);
+struct pipe_resource *panfrost_resource_from_sweet_memory(struct pipe_screen *pscreen,
+                                                          const struct pipe_resource *templat,
+                                                          unsigned pitch);
 
 /*
  * A linear texture of PITCH-byte rows whose storage is the memory sweet_drm_surface_reserve() was
@@ -168,6 +171,8 @@ if 'panfrost_resource_from_sweet_memory' not in s:
 ST_EGLIMAGE = r'''
 
 #ifdef __APPLE__
+int sweet_st_bind_surface_texture(struct gl_context *ctx, struct pipe_resource *res);
+
 /**
  * sweet_surface.c: make the texture bound to GL_TEXTURE_2D be RES's memory, so that what is drawn
  * into it is in the IOSurface and nothing is copied. The same steps st_bind_eglimage() takes for an

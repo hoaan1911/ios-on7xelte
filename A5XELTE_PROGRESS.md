@@ -1956,3 +1956,14 @@ panic, and whether the panic survives with the panel map off. If it does, 0410 i
 
 NOT CLAIMED: that the panic is caused by 0410, that the gate fixes it, or any runtime result. No
 build, flash or boot of this change has happened yet.
+
+**Build:** kernel `xnu` run `48792058109` (head `48518bc`) **succeeded** with the gate; boot image
+`j7-boot` run `48793767918` (kernel run above, board d21ap, iphone8=true) **succeeded**:
+`artifacts/j7-boot-48793767918/j7-xnu-boot.img`, 16,672,784 bytes, sha256
+`e1e7801837bd69a2974e70b7c847cdc46152abd70ddfb147186fcfde80dd5d89`. Its cmdline is the 0410 one
+with `j7fb_flip=1` and no `j7panelgpu`; the kernel carries `j7panelgpu`, `panel map off`, `GPU panel
+present` and `client selftest skipped`. (The first dispatch, run `48789306539`, was cancelled by the
+service before it ran - no log, no failure of the code - and was re-dispatched.)
+
+NOT CLAIMED: the phone has not been flashed or booted with this image. Whether the panic is gone,
+what the last log line before it is, and whether `J7 G3D: panel map off` appears are unobserved.

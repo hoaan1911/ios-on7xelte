@@ -1793,3 +1793,44 @@ pitch Panfrost will not take, a texture with no storage. Then eagl.c copies as b
 NOT CLAIMED: that anything here works on the phone. It compiles and links on the runner; it has not
 been run, flashed or measured. The GPU still does not render the system UI — this removes the CPU
 readback between the GL bridge and the surface, and that is all.
+
+## 2026-12-11 — the GPU is the renderer, the CPU copy is the emergency path
+
+The zero-copy entry point above is now unconditional on the library's side: every IOSurface that
+CoreAnimation hands over is offered to the GPU first (its own memory as the texture, or a mirror
+texture the GPU blits the frame into at the frame's end). A surface only goes to the CPU when the
+GPU cannot take it, and the library now says which ones, why, and what the split is, instead of
+leaving that to guesswork:
+
+- `tools/sweetgl-mali/eagl/eagl.c` tracks `gpu_surfaces` (shared + mirrored) and `cpu_surfaces`
+  (the copies `surface_to_texture()` makes). Every 64th frame it writes
+  `hakios-gl: frame N: X IOSurface textures drawn on the GPU (P%), Y copied by the CPU`, and the
+  exit `summary()` line repeats it.
+- The first 24 fallbacks are named with the reason
+  (`hakios-gl: surface N (texture T, W x H) goes to the CPU: the GPU did not take its memory` /
+  `it is drawn upside down` / `its pixels are opacity first` / `its size is not the texture's`).
+  `glgpu=0` in the boot arguments silences the per-surface lines; the counters stay.
+- No boot argument change is needed: the report is on by default.
+
+What is still CPU and is *not* changed here: the kernel's `present()` scales the 750x1334 canvas
+into the 1080x1920 panel with `scaledCopy()` (`avg_copy_us`, 10-17 ms in the 0407 log). That is the
+panel scan-out copy, not the compositor's drawing; making it a GPU job needs the panel memory in
+the GPU's address space and a kernel-side submit, which is a separate change.
+
+### Builds
+
+- `mesa-build` run `48692736248` (branch `j7main`, head `bf09b98`) **succeeded**.
+  `artifacts/sweetgl-48692736248/sweetgl.dylib`, 67,108,864 bytes, sha256
+  `e8310e3fb0699eb6887dc73a7e4c0f076bdb7bf71a227afef1668557a16ace0b`. It carries
+  `_OSMesaSweetSurfaceTexture` and the report strings (`drawn on the GPU`, `goes to the CPU`,
+  `did not take its memory`).
+- Kernel unchanged, so the boot image is still `artifacts/j7-boot-48680211631/j7-xnu-boot.img`
+  (sha256 `9a16611366ff7dacd37fee634e22a51f2a8e33545b7fa90b54c0d252aa69caac`). Push the new dylib
+  with `python tools/j7-push-lib.py sweetgl.dylib sweetgl-extents.txt`; flash BOOT only if the
+  phone is not already on that image.
+- To read: `hakios-gl: frame 64: …` tells the split; a low percentage plus the named reasons says
+  which surface class still needs the CPU, and the `sweet_drm: IOSurface … as a BO` line says
+  whether the GPU took the surface's memory at all.
+
+NOT CLAIMED: any runtime result. Nothing was flashed or run; the dylib compiles and links on the
+runner, and the percentages this section describes exist only as code until a device log shows them.

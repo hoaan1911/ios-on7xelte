@@ -1892,3 +1892,29 @@ nothing has been flashed or run.
 NOT CLAIMED: no build has been run yet for this change, nothing was flashed, and no frame rate,
 boot time or visual result was observed. Tearing on the panel is expected with the flip off and has
 not been looked at.
+
+### Builds
+
+- Kernel `xnu` run `48702271285` (branch `j7main`, head `2a84020`) **succeeded** with 0410.
+- Boot image `j7-boot` run `48704335603` (kernel run above, board d21ap, iphone8=true)
+  **succeeded**: `artifacts/j7-boot-48704335603/j7-xnu-boot.img`, 16,672,784 bytes, sha256
+  `38f8f3e890f5823b20facc801a276da22f6af603b3d6ad863fa3a8ce934afdd2`. Its boot arguments are the
+  previous set with `j7fb_flip=0` (and the workflow's `sweetfb_scale=1 sweetfb_lw=750
+  sweetfb_lh=1334`), and it carries the 0410 strings (`panel %ux%u stride`, `GPU panel present`,
+  `client selftest skipped`).
+- Dylib `mesa-build` run `48702268817` (head `2a84020`) **succeeded**:
+  `artifacts/sweetgl-48702268817/sweetgl.dylib`, 67,108,864 bytes, sha256
+  `81e1700a96162d28e1816e6f301bd2a2c9ba23b731fc164e1561c7eed121006e`; it carries
+  `OSMesaSweetPanelTexture`, `the panel present runs on the GPU` and `put on the panel by the GPU`.
+- Two earlier runs failed on the code and were fixed: `48700745940` (`IOSurface/IOSurface.h` is not
+  in the SDK; the bridge uses `IOSurfaceRef.h`) and `48700748652` (`extern "C"` cannot appear in a
+  C++ block scope, so the declaration moved to file scope in SweetFramebuffer.cpp).
+
+To try it: push the dylib with `python tools/j7-push-lib.py sweetgl.dylib sweetgl-extents.txt`
+and flash `j7-xnu-boot.img` to BOOT only. The first log lines that matter are
+`J7 G3D: panel 1080x1920 stride 4320 is a BO at gva=`, `hakios-gl: the panel present runs on the
+GPU` and `A5XELTE FB: … avg_copy_us=`.
+
+NOT CLAIMED: the phone has not been flashed or booted with either build. Frame rate, tearing,
+average copy time and boot time are unmeasured; the GPU panel present is unproven until a device
+log shows those lines.

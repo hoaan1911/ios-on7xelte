@@ -1967,3 +1967,24 @@ service before it ran - no log, no failure of the code - and was re-dispatched.)
 
 NOT CLAIMED: the phone has not been flashed or booted with this image. Whether the panic is gone,
 what the last log line before it is, and whether `J7 G3D: panel map off` appears are unobserved.
+
+## 2026-12-11 — root cause of the 0x3e9000 panic found; GPU panel path re-enabled
+
+**Cause (code, not device):** `tools/sweetgl-mali/sweet_drm_mali.c` rounded every surface's size
+up to `GPU_PAGE` (16 KiB) before asking the kernel to map it (`sweet_drm_surface_reserve`,
+selector 0). A canvas IOSurface is `round_page(3072 * 1334)` = 0x3e9000 bytes (1001 pages), which is
+not a multiple of 16 KiB, so the mapped length grew to the next 16 KiB boundary (0x3ec000) and the
+kernel's `IOMemoryDescriptor::withAddressRange` wired three pages past the IOSurface's object; the
+first of them hit `vm_page_insert_internal` with `off == size == 0x3e9000` and panicked. The panel
+path itself (`sweet_drm_panel_reserve`) already used the exact size, so it was not the trigger.
+
+**Fix:** `GPU_PAGE` is now 4 KiB (`J7M_PAGE`), matching the kernel's page size and the IOSurface's
+page alignment, so no surface is rounded past its own allocation and the reservation still matches
+the allocation's size.
+
+**Kernel:** patch 0410 no longer gates selector 21 behind `j7panelgpu`; `j7m_panel_map()` runs on
+every boot, and the CPU copy stays as the fallback (`a5x_panel_gpu_ready()`). Rebuild + boot image
+needed with `j7fb_flip=0` and no `j7panelgpu` arg.
+
+NOT CLAIMED: the phone has not been flashed or booted with this; the fix is reasoned from the
+size match, not from a device log, and frame rate / boot time remain unmeasured.

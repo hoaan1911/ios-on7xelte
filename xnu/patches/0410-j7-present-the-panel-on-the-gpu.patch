@@ -25,11 +25,11 @@ copy is 4x faster than the rows it replaces.
 The client selftest (three GPU jobs) is also skipped at boot now unless
 j7gpuselftest=1 asks for it: it is diagnostics, and every boot paid for it.
 
-The panel map is off by default: the first boot image that carried it panicked in
-vm_page_insert_internal (a page inserted past its object's end).  This driver never inserts a page
-into a VM object, so the cause is not established - selector 21 is behind j7panelgpu=1 until a log
-says which side of the hand-off does it, and a boot without the argument runs the CPU copy exactly
-as before this patch.
+The panel map is on by default: the first boot image that carried it panicked in
+vm_page_insert_internal (a page inserted past its object's end).  The cause was the compositor
+rounding the canvas surface's size up to 16 KiB before handing it to the kernel (sweet_drm_mali.c),
+which mapped past the end of the IOSurface; that rounding is now 4 KiB, so selector 21 runs on
+every boot and the CPU copy stays as the fallback.
 
 Expected in the next log: `J7 G3D: panel 1080x1920 stride 4320 is a BO at
 gva=...`, `J7 G3D: GPU panel present 256 ...`, and `avg_copy_us` near zero
@@ -67,7 +67,7 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
 diff --git a/iokit/Kernel/arm/A5XELTEGPU.cpp b/iokit/Kernel/arm/A5XELTEGPU.cpp
 --- a/iokit/Kernel/arm/A5XELTEGPU.cpp
 +++ b/iokit/Kernel/arm/A5XELTEGPU.cpp
-@@ -1569,6 +1569,126 @@
+@@ -1569,6 +1569,104 @@
  static bool gJ7MServing;
  static uint32_t gJ7MGpuId, gJ7MShaderPresent, gJ7MTilerPresent, gJ7ML2Present;
  
@@ -89,35 +89,13 @@ diff --git a/iokit/Kernel/arm/A5XELTEGPU.cpp b/iokit/Kernel/arm/A5XELTEGPU.cpp
 +static uint64_t gJ7MPanelAt;            /* j7m_now_us() of the last GPU panel write */
 +static uint64_t gJ7MPanelFrames;
 +
-+/* The first image that asked for the panel map panicked on the phone, in vm_page_insert_internal: a
-+ * page inserted one past its object's end.  Nothing in this driver inserts a page into a VM object,
-+ * so whether the hand-off below is what does it, or the compositor's side of it, is not known yet:
-+ * the map stays off until a log says which, and j7panelgpu=1 asks for it.  The CPU copy is again what
-+ * a boot without the argument runs, unchanged from before this patch. */
-+static bool
-+j7m_panel_wanted(void)
-+{
-+    int on = 0;
-+
-+    PE_parse_boot_argn("j7panelgpu", &on, sizeof(on));
-+    return on != 0;
-+}
 +
 +/* Lock held.  Map the panel into AS0 once.  false: no panel BO (the CPU copy stays in charge). */
 +static bool
 +j7m_panel_map(void)
 +{
-+    static bool said;
-+
 +    if (gJ7MPanelVa) {
 +        return true;
-+    }
-+    if (!j7m_panel_wanted()) {
-+        if (!said) {
-+            said = true;
-+            IOLog("J7 G3D: panel map off (j7panelgpu=1 asks for it)\n");
-+        }
-+        return false;
 +    }
 +    uint64_t len = (uint64_t)A5XELTE_FB_STRIDE * A5XELTE_FB_HEIGHT;
 +    len = (len + J7M_PAGE - 1) & ~(J7M_PAGE - 1);

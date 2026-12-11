@@ -37,7 +37,7 @@
 #include "drm-uapi/panfrost_drm.h"
 #include "sweet_drm_mali.h"
 
-#define GPU_PAGE   0x4000u          /* the kernel wires whole CPU pages (16 KiB) */
+#define GPU_PAGE   0x1000u          /* the kernel's page (4 KiB); IOSurfaces are page-aligned, so no rounding past their end */
 #define MAX_BOS    4096u
 #define MAX_SYNCOBJ 1024u
 

@@ -575,8 +575,26 @@ def attach_image(image, mnt, readonly=False):
         fsck = fsck_cmd()
         if fsck:
             run([*fsck, dev], check=False)  # the phone never unmounts cleanly
-        run([*SUDO, 'mount', '-t', 'hfs', dev, mnt])
-        return dev, None
+        r = run([*SUDO, 'mount', '-t', 'hfs', dev, mnt], check=False)
+        if r.returncode == 0:
+            return dev, None
+        # A dirty journal can survive a device-level fsck on some hosts (macOS 26.4,
+        # hackintoshes): repair the image file itself, then try once more.
+        run([*SUDO, 'hdiutil', 'detach', dev], check=False)
+        if not fsck:
+            sys.exit(f'fsck_hfs is missing, so the dirty volume cannot be repaired: '
+                     f'install the Xcode command line tools, then retry. Mount output was\n'
+                     f'{(r.stderr or r.stdout or "").strip()[-1000:]}')
+        run([*fsck, image], check=False)
+        dev = attach(image, '-readwrite')
+        run([*fsck, dev], check=False)
+        r = run([*SUDO, 'mount', '-t', 'hfs', dev, mnt], check=False)
+        if r.returncode == 0:
+            return dev, None
+        run([*SUDO, 'hdiutil', 'detach', dev], check=False)
+        sys.exit(f'could not mount {image} read-write even after fsck_hfs -fy. '
+                 f'Run "sudo fsck_hfs -fy {image}" by hand and retry. Mount output was\n'
+                 f'{(r.stderr or r.stdout or "").strip()[-1000:]}')
     if not run([*SUDO, 'mount', '-t', 'hfs', '-o', 'rdonly', dev, mnt], check=False).returncode:
         return dev, None
 

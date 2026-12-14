@@ -370,21 +370,33 @@ def install(mnt, tar, targets, replace):
 
 
 def sparse_write(out, data):
-    """Write a 4 KiB-aligned buffer, seeking over zero blocks so the image file stays sparse."""
+    """Write a 4 KiB-aligned buffer, seeking over zero blocks so the image file stays sparse.
+
+    Seek once per run of zero blocks, not once per block: a multi-gigabyte free area
+    otherwise costs millions of seek syscalls and stalls the pull for minutes."""
     holes = 0
-    start = None  # first block of the run waiting to be written
+    start = None   # first block of the non-zero run being written
+    hole = 0       # bytes of consecutive zero blocks waiting to be skipped
     total = len(data) // BLOCK
     for k in range(total + 1):
-        zero = k < total and data[k * BLOCK:(k + 1) * BLOCK].count(0) == BLOCK
-        if zero or k == total:
+        is_zero = k < total and data[k * BLOCK:(k + 1) * BLOCK].count(0) == BLOCK
+        if is_zero:
             if start is not None:
                 out.write(data[start * BLOCK:k * BLOCK])
                 start = None
-            if zero:
-                holes += BLOCK
-                out.seek(BLOCK, os.SEEK_CUR)
-        elif start is None:
+            holes += BLOCK
+            hole += BLOCK
+            continue
+        # non-zero block, or the sentinel past the last block: flush any pending hole
+        if hole:
+            out.seek(hole, os.SEEK_CUR)
+            hole = 0
+        if k < total and start is None:
             start = k
+    if start is not None:
+        out.write(data[start * BLOCK:total * BLOCK])
+    if hole:
+        out.seek(hole, os.SEEK_CUR)
     return holes
 
 
@@ -409,6 +421,8 @@ def pull(phone, dev, image, force=False):
     print(f'USERDATA {dev}: {size >> 20} MiB -> {image} (this is the slow part: tens of minutes)')
     step = 8 * MIB
     holes = 0
+    done = 0
+    next_report = 256 * MIB
     with open(image, 'wb') as out:
         p = subprocess.Popen([phone.tool, 'exec-out', f'dd if={dev} bs=1048576 2>/dev/null'],
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -418,10 +432,14 @@ def pull(phone, dev, image, force=False):
             if not chunk:
                 break
             pending += chunk
+            done += len(chunk)
             cut = len(pending) - len(pending) % BLOCK
             if cut:
                 holes += sparse_write(out, pending[:cut])
                 pending = pending[cut:]
+            if done >= next_report:
+                print(f'  pulled {done >> 20} MiB of {size >> 20} MiB', flush=True)
+                next_report += 256 * MIB
         if pending:
             out.write(pending)
         if p.wait():

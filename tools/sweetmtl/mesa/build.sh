@@ -53,6 +53,9 @@ fetch_and_patch() {
     log "cloning $MESA_TAG"
     git clone -q --depth 1 --branch "$MESA_TAG" "$MESA_URL" "$SRC"
   fi
+  # The cache keeps mesa/src after the patches were applied; later patches touch the same hunks as earlier
+  # ones, so "--check -R" per patch is not reliable.  The stamp says the whole series is in.
+  if [ -f "$SRC/.sweetmtl-patched" ]; then return; fi
   local p
   for p in "$HERE"/patches/*.patch; do
     [ -e "$p" ] || continue
@@ -65,6 +68,7 @@ fetch_and_patch() {
       die "patch $(basename "$p") neither applies nor is already applied"
     fi
   done
+  touch "$SRC/.sweetmtl-patched"
 }
 
 # ------------------------------------------------------------ libdrm-xnu

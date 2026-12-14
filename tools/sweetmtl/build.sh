@@ -46,7 +46,7 @@ driver() {
   $CC $TARGET -O2 -g -Wall -Wno-unused-parameter -Wno-four-char-constants \
       -I"$ROOT/tools/sweetgl-mali" -I"$ROOT/tools/sweetgl-mali/include" -I"$ROOT/tools/sweetgl-mali/test/include" \
       $INC -c "$ROOT/tools/sweetgl-mali/sweet_drm_mali.c" -o "$OBJ/sweet_drm_mali.o"
-  for f in vgpu.c vgpu_iokit.c vgpu_j7.c; do
+  for f in vgpu.c vgpu_j7.c; do
     $CC $TARGET -O2 -g -Wall -Wno-unused-parameter -Wno-four-char-constants \
         -I"$ROOT/tools/sweetgl-mali" -I"$ROOT/tools/sweetgl-mali/include" -I"$ROOT/tools/sweetgl-mali/test/include" \
         $INC -c "$GPU/vgpu/$f" -o "$OBJ/${f%.c}.o"

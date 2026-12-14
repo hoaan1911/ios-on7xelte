@@ -2075,3 +2075,11 @@ files land with 0755/0644, and a second run reports the unit complete and writes
 NOT CLAIMED: no bundle has been written to the phone by either route, the kernel image is not flashed,
 Metal has not loaded the plug-in, and no frame rate is measured.  Both installers were exercised with a
 simulated adb only; the phone's `/proc/filesystems` and the macOS pull are unmeasured.
+
+**2026-12-14 follow-up — macOS cannot fsck this phone's HFSX catalog.** On the Hackintosh,
+`fsck_hfs -fy` (and `-r`/`-R`) report `Invalid node structure` in the catalog B-tree and refuse to
+repair it, so the read-write mount fails with `EINVAL` even after fsck. The read-only mount
+(`mount -t hfs -o rdonly`) succeeds and the files look right.  `tools/j7-root-extras.py` now falls
+back to `mount_hfs -j` (ignore the journal) for the read-write mount and refreshes the journal with
+disable/enable before writing, so the image ends with a clean journal.  Pushed as commit `7b64ef0`.
+Still unverified on the real image: no bundle written yet.

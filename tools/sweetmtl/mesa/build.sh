@@ -56,6 +56,9 @@ fetch_and_patch() {
   # The cache keeps mesa/src after the patches were applied; later patches touch the same hunks as earlier
   # ones, so "--check -R" per patch is not reliable.  The stamp says the whole series is in.
   if [ -f "$SRC/.sweetmtl-patched" ]; then return; fi
+  # A tree restored from the cache was patched by an earlier run that did not know about the stamp: any
+  # local change means the series ran to the end (the clone itself is pristine).
+  if ! git -C "$SRC" diff --quiet; then touch "$SRC/.sweetmtl-patched"; return; fi
   local p
   for p in "$HERE"/patches/*.patch; do
     [ -e "$p" ] || continue

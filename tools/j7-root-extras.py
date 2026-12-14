@@ -524,7 +524,8 @@ def write_runs(phone, dev, image, runs, tmpdir, limit):
             got = phone.sh('wc -c < /tmp/j7blk').strip()
             if got != str(len(data)):
                 sys.exit(f'the block file arrived as {got} of {len(data)} bytes (recovery /tmp full?)')
-            phone.sh(f'dd if=/tmp/j7blk of={dev} bs={BLOCK} seek={off} count={n} conv=fsync || exit 1')
+            phone.sh(f'dd if=/tmp/j7blk of={dev} bs={BLOCK} seek={off} count={n} || exit 1')
+            phone.sh('sync', check=False)
             back = phone.bytes_out(f'dd if={dev} bs={BLOCK} skip={off} count={n} 2>/dev/null')
             back = back[:len(data)]  # the last block of the partition ends at its real size
             if hashlib.sha256(back).digest() != hashlib.sha256(data).digest():

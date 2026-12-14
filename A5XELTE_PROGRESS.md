@@ -2031,3 +2031,24 @@ profile is Apple3.
 NOT CLAIMED: nothing here is built yet, the bundle is not on the phone, Metal does not run, and no frame
 rate is measured.  The bundle also cannot work until it is installed in /System/Library/Extensions and the
 phone boots the 0411 kernel with `j7gpu=7`.
+
+**Build (this change):** kernel `xnu` run `49198342879` (head `1b74ce4`) **succeeded**: the image carries
+`IOAcceleratorES`, `MetalPluginName`, `SweetMTLDriver` and `VMDevice`.  Metal driver `sweetmtl-build` run
+`49202337399` (head `b4f491d`) **succeeded**: `artifacts/sweetmtl-49202337399/dist/SweetMTLDriver.bundle`
+(`SweetMTLDriver` 14,930,992 bytes; `Info.plist` names `VMDevice`; Mesa 26.2 Panfrost for iOS, 61 archives).
+Boot image `j7-boot` run `49203041753` (kernel run above, board d21ap) **succeeded**:
+`artifacts/j7-boot-49203041753/j7-xnu-boot.img`, 16,676,880 bytes, sha256
+`28de6a304fee4103ac9348846433d61a32d850b411811d47bb7629f86b06a5b5`; its cmdline is the previous one
+(`j7gpu=7`, `j7fb_flip=0`, `j7cpu=0`, sweetgl insert into backboardd).
+
+**To try it on the phone:** boot TWRP, then
+`python tools/j7-install-bundle.py artifacts/sweetmtl-49202337399/dist/SweetMTLDriver.bundle` (mounts the
+HFS+ root in USERDATA read-write, copies the bundle to `/System/Library/Extensions`, unmounts), flash
+`artifacts/j7-boot-49203041753/j7-xnu-boot.img` to BOOT only, and boot.  The log must show
+`J7 G3D: serving user clients`, then from Metal `vmg: device ready: Mali-T830 (panfrost)` and, in
+backboardd, the driver's command buffers instead of the CPU compositor.
+
+NOT CLAIMED: the bundle has not been installed, the kernel image has not been flashed, Metal has not
+loaded the plug-in, and no frame rate is measured.  The Midgard shader path (AIR -> NIR -> Panfrost) and
+IOSurface import through the surface fds are unexercised on the device; the first boot may well fail in
+the driver, and the log from it is what decides the next fix.

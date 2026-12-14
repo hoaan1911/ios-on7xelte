@@ -253,6 +253,27 @@ So, in order:
 The tool prints this same hint when `adb devices` returns an error, instead of just the raw adb
 output.
 
+## Installing one bundle, not the gallery (the Metal driver)
+
+The same push installs any bundle, so it is also the route for a phone whose TWRP has **no hfsplus
+driver** (the J7's): `tools/j7-install-bundle.py` cannot mount the volume there, and `--make-tar`
+packs the bundle for this tool instead.
+
+```bash
+python3 tools/j7-install-bundle.py artifacts/sweetmtl-<run>/dist/SweetMTLDriver.bundle \
+  --make-tar device/sweetmtl.tar
+sudo -v
+ADB_LIBUSB=1 python3 tools/j7-root-extras.py push --dry-run --tar device/sweetmtl.tar
+ADB_LIBUSB=1 python3 tools/j7-root-extras.py push --tar device/sweetmtl.tar
+```
+
+`--make-tar` runs on any host: it needs no phone and no HFS+ support, and it packs the bundle as
+`System/Library/Extensions/SweetMTLDriver.bundle` with `root:root` owners and its own modes. `push`
+then treats it as one install unit, writes only the changed blocks and checks them on read-back.
+
+Not device-verified: no bundle has been written this way on the J7 yet. The evidence to collect is
+the next boot log — `J7 G3D: serving user clients` and `vmg: device ready: Mali-T830 (panfrost)`.
+
 ## 3. Undo
 
 The pre-change image and the changed-run list are both still there:

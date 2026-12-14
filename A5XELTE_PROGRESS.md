@@ -2052,3 +2052,26 @@ NOT CLAIMED: the bundle has not been installed, the kernel image has not been fl
 loaded the plug-in, and no frame rate is measured.  The Midgard shader path (AIR -> NIR -> Panfrost) and
 IOSurface import through the surface fds are unexercised on the device; the first boot may well fail in
 the driver, and the log from it is what decides the next fix.
+
+## 2026-12-14 — the Metal bundle install meets TWRP's missing hfsplus driver
+
+**The installer reached the phone and stopped at the mount.** On the Windows PC,
+`python tools/j7-install-bundle.py artifacts/sweetmtl-49202337399/dist/SweetMTLDriver.bundle` found adb
+(after the script learned to search for `adb.exe` and to read the state column, since the old
+`'device' in adb devices` test always passed on the header line), reported
+`device = … (recovery)` and `USERDATA = /dev/block/mmcblk0p25`, then `mount -t hfsplus -o rw` exited 1
+with no further text.  Nothing was written.  That is the same limit the gallery push recorded: this
+recovery kernel cannot mount HFSX at all, and `/proc/filesystems` on the phone is what decides whether
+the driver is absent or the volume is merely dirty.
+
+The installer now reads `/proc/filesystems`, retries `hfsplus` and `hfs` with `-o rw` and `-o rw,force`,
+and reports which case it met; a refused mount no longer ends in one line.  Because the phone cannot
+mount that volume, the bundle travels the gallery's route instead:
+`--make-tar` packs it as `System/Library/Extensions/SweetMTLDriver.bundle` with `root:root` owners and
+`tools/j7-root-extras.py push --tar` writes only the changed 4 KiB blocks from a PC that mounts HFS+
+(macOS is native for it).  That push was checked locally: the tar is accepted as one install unit, the
+files land with 0755/0644, and a second run reports the unit complete and writes nothing.
+
+NOT CLAIMED: no bundle has been written to the phone by either route, the kernel image is not flashed,
+Metal has not loaded the plug-in, and no frame rate is measured.  Both installers were exercised with a
+simulated adb only; the phone's `/proc/filesystems` and the macOS pull are unmeasured.

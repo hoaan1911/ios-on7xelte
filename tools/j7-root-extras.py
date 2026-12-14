@@ -329,7 +329,7 @@ def install(mnt, tar, targets, replace):
     appexes = sum(1 for names in want.values() for name in names if name.endswith('.appex/'))
     print(f'{len(present)} bundle(s) already in /Applications on the phone; the tar carries '
           f'{len(targets)} unit(s), {appexes} of them .appex')
-    if not appexes:
+    if not appexes and any(target.endswith('.app') for target in targets):
         print('WARNING: this tar has no .appex at all, so it cannot supply a widget extension: '
               'rebuild it with "stage --os <mounted OS image> --all-apps"')
     todo, partial = [], {}

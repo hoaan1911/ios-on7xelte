@@ -573,28 +573,41 @@ def attach_image(image, mnt, readonly=False):
     dev = attach(image, '-readonly' if readonly else '-readwrite')
     if not readonly:
         fsck = fsck_cmd()
+        mount_hfs = shutil.which('mount_hfs') or '/sbin/mount_hfs'
         if fsck:
             run([*fsck, dev], check=False)  # the phone never unmounts cleanly
-        r = run([*SUDO, 'mount', '-t', 'hfs', dev, mnt], check=False)
-        if r.returncode == 0:
+
+        def try_mount(d, ignore_journal=False):
+            """Try a normal (or journal-ignored) mount. Refresh the journal after an
+            ignored-journal mount so the image ends with a clean, empty journal."""
+            if ignore_journal:
+                r = run([*SUDO, mount_hfs, '-j', d, mnt], check=False)
+            else:
+                r = run([*SUDO, 'mount', '-t', 'hfs', d, mnt], check=False)
+            if r.returncode:
+                return False
+            if ignore_journal:
+                # Clear the stale on-disk journal and make a fresh one, so iOS cannot
+                # replay old transactions over the blocks we are about to write.
+                run([*SUDO, 'diskutil', 'disableJournal', mnt], check=False)
+                run([*SUDO, 'diskutil', 'enableJournal', mnt], check=False)
+            return True
+
+        if try_mount(dev):
             return dev, None
         # A dirty journal can survive a device-level fsck on some hosts (macOS 26.4,
-        # hackintoshes): repair the image file itself, then try once more.
+        # hackintoshes): re-attach and retry, then fall back to ignoring the journal.
         run([*SUDO, 'hdiutil', 'detach', dev], check=False)
-        if not fsck:
-            sys.exit(f'fsck_hfs is missing, so the dirty volume cannot be repaired: '
-                     f'install the Xcode command line tools, then retry. Mount output was\n'
-                     f'{(r.stderr or r.stdout or "").strip()[-1000:]}')
-        run([*fsck, image], check=False)
         dev = attach(image, '-readwrite')
-        run([*fsck, dev], check=False)
-        r = run([*SUDO, 'mount', '-t', 'hfs', dev, mnt], check=False)
-        if r.returncode == 0:
+        if fsck:
+            run([*fsck, dev], check=False)
+        if try_mount(dev):
+            return dev, None
+        if try_mount(dev, ignore_journal=True):
             return dev, None
         run([*SUDO, 'hdiutil', 'detach', dev], check=False)
-        sys.exit(f'could not mount {image} read-write even after fsck_hfs -fy. '
-                 f'Run "sudo fsck_hfs -fy {image}" by hand and retry. Mount output was\n'
-                 f'{(r.stderr or r.stdout or "").strip()[-1000:]}')
+        sys.exit(f'could not mount {image} read-write, even ignoring the journal. '
+                 f'Try: sudo mount_hfs -j <dev> <mnt>  by hand, or re-pull a fresh image.')
     if not run([*SUDO, 'mount', '-t', 'hfs', '-o', 'rdonly', dev, mnt], check=False).returncode:
         return dev, None
 

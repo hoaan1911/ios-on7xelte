@@ -1999,3 +1999,35 @@ resulting `sweetgl.dylib` with `python tools/j7-push-lib.py` once it finishes.
 
 NOT CLAIMED: the phone has not been flashed or booted with this image, and the dylib is not
 built yet. Frame rate, boot time and whether the panic is gone remain unmeasured.
+
+## 2026-12-14 — Metal driver brought in from viva-gpu, with a J7 back-end and the accelerator service
+
+**What changed (code, not device).** The OpenGL bridge could only ever reach the last copy: CoreAnimation
+still composites on the CPU because Metal of iOS 16 finds no GPU. `tools/sweetmtl/` now carries the Metal
+driver from [viva-gpu](https://github.com/Nik300/viva-gpu) (GPL-3.0, see `tools/sweetmtl/NOTICE.md`): the
+Metal plug-in classes (`driver/metal/`), the Gallium back-end and AIR -> NIR translator (`driver/vmg*.c`),
+Mesa 26.2's Panfrost for iOS with the six XNU patches (`mesa/`), and the `uapi`/`libdrm-xnu` contract.
+
+The vendored driver expects Viva's kernel service; this phone has `A5XELTEGPU`. New in this port:
+
+- `tools/sweetmtl/vgpu/vgpu_j7.c` — a vgpu back-end that turns each selector into the DRM call
+  `tools/sweetgl-mali/sweet_drm_mali.c` already implements on the J7 client (`j7gpu=7`).  BOs, submits and
+  fences are the same ones the OpenGL path uses; an IOSurface becomes a BO by mapping its own pages
+  (`sweet_drm_surface_reserve`) and taking that mapping as the next allocation.  No kernel UAPI change.
+- `tools/sweetmtl/j7_drm_xnu.c` — `drmMap`/`drmUnmap` and the fence snapshots the driver calls, over the
+  same DRM layer (Viva's `xf86drm_xnu.c` cannot be linked with `sweet_drm_mali.c`: both define `drmIoctl`
+  and the `drmSyncobj*` calls).
+- `xnu/patches/0411-j7-publish-the-metal-accelerator.patch` — defines `IOAcceleratorES` (an `IOService`
+  subclass, as viva-gpu's kernel patch does on the same XNU generation), derives `A5XELTEGPU` from it, and
+  when the job manager serves user clients sets `MetalPluginName = SweetMTLDriver` and
+  `MetalPluginClassName = VMDevice`.  The client, the BOs, the page tables and the CPU copy are untouched.
+- `.github/workflows/sweetmtl-build.yml` — macOS runner: Mesa host tools, Mesa 26.2 Panfrost for iOS,
+  `SweetMTLDriver.bundle`.
+
+Midgard, not Valhall: the vendored AIR -> ISA compiler targets Valhall v9 only, so every shader on the
+T830 takes AIR -> NIR -> Panfrost Midgard (the path viva-gpu documents as complete).  The Metal feature
+profile is Apple3.
+
+NOT CLAIMED: nothing here is built yet, the bundle is not on the phone, Metal does not run, and no frame
+rate is measured.  The bundle also cannot work until it is installed in /System/Library/Extensions and the
+phone boots the 0411 kernel with `j7gpu=7`.

@@ -1,0 +1,65 @@
+From: j7
+Subject: j7: publish the GPU service as IOAcceleratorES for the Metal driver
+
+The panel blit runs on the Mali now, but every icon, every frame still comes
+from the CPU compositor: Metal of iOS 16 finds no GPU, because it looks for
+services of class IOAcceleratorES and this kernel has no IOGPUFamily.  The
+OpenGL path worked around that with the EAGL bridge in
+tools/sweetgl-mali/eagl; the Metal driver in tools/sweetmtl plugs in where
+Apple's AGX drivers do.
+
+Define IOAcceleratorES (an IOService subclass, as the viva-gpu kernel driver
+does on the same XNU generation) and derive A5XELTEGPU from it.  When the job
+manager is serving user clients (j7gpu=7), also set MetalPluginName =
+"SweetMTLDriver" and MetalPluginClassName = "VMDevice": Metal loads
+/System/Library/Extensions/SweetMTLDriver.bundle and calls
+-[VMDevice initWithAcceleratorPort:], and the driver opens the same
+J7MaliUserClient the OpenGL path uses.
+
+Nothing about the client, the BOs, the page tables or the CPU copy changes:
+without the bundle installed Metal finds no plug-in and the port behaves as
+before, and AppleCLCD's CPU copy stays the fallback.
+
+Co-Authored-By: dipa-studio <183933817+dipa-studio@users.noreply.github.com>
+
+--- a/iokit/Kernel/arm/A5XELTEGPU.cpp
++++ b/iokit/Kernel/arm/A5XELTEGPU.cpp
+@@ -1613,6 +1613,9 @@
+     gJ7M.mmuReady = true;   /* AS0 programmed and the page-table pool is live: the user client may submit. */
+     service->setProperty(kIOUserClientClassKey, "J7MaliUserClient");
+     service->setProperty("J7G3DServe", "ready");
++    /* The Metal plug-in (tools/sweetmtl): Metal loads SweetMTLDriver.bundle and creates VMDevice. */
++    service->setProperty("MetalPluginName", "SweetMTLDriver");
++    service->setProperty("MetalPluginClassName", "VMDevice");
+     gJ7MServing = true;
+     IOLog("J7 G3D: serving user clients (gpu_id=%08x, cores on, AS0 up, page-table pool %u tables)\n",
+         gJ7MGpuId, gJ7M.poolTables);
+@@ -2341,7 +2344,18 @@
+     ml_io_unmap(pmu, 0x1000);
+ }
+ 
+-class A5XELTEGPU : public IOService {
++/* Metal of iOS 16 finds a GPU with IOServiceMatching("IOAcceleratorES"): it reads MetalPluginName and
++ * MetalPluginClassName from the service and loads /System/Library/Extensions/<MetalPluginName>.bundle.
++ * This kernel has no IOGPUFamily, so the class it matches on is defined here and the GPU service below
++ * derives from it.  Nothing else changes: the service still carries the J7MaliUserClient.
++ */
++class IOAcceleratorES : public IOService {
++    OSDeclareDefaultStructors(IOAcceleratorES);
++};
++
++OSDefineMetaClassAndStructors(IOAcceleratorES, IOService);
++
++class A5XELTEGPU : public IOAcceleratorES {
+     OSDeclareDefaultStructors(A5XELTEGPU);
+ 
+     /* Keep GPU-visible pages alive until reboot, including on a job timeout. */
+@@ -2351,7 +2365,7 @@
+     bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
+ };
+ 
+-OSDefineMetaClassAndStructors(A5XELTEGPU, IOService);
++OSDefineMetaClassAndStructors(A5XELTEGPU, IOAcceleratorES);
+ 
+ bool
+ A5XELTEGPU::start(IOService *provider)

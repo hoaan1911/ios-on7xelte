@@ -9,6 +9,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <string.h>
+#include <TargetConditionals.h>
 
 #include <xf86drm.h>
 
@@ -63,6 +64,91 @@ int drmSyncobjSnapshotXNU(int fd, uint32_t src, uint32_t *handle)
 int drmSyncobjReleaseXNU(int fd, uint32_t handle) { return drmSyncobjDestroy(fd, handle); }
 
 int drmSyncobjCopyXNU(int fd, uint32_t dst, uint32_t src) { return drmSyncobjTransfer(fd, dst, 0, src, 0, 0); }
+
+// ---- IOSurface fds: the driver hands Panfrost a file descriptor that stands for a surface or a BO ------
+//
+// vmg_texture_create_iosurface makes one for a CoreAnimation surface and Panfrost imports it with
+// drmPrimeFDToHandle, which lands in sweet_drm_mali.c and asks sweet_drm_surface_fd_import (below).  A BO fd
+// (linear textures over MTLBuffers) imports as the BO's own handle.
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#if TARGET_OS_IPHONE
+#include <IOSurface/IOSurfaceRef.h>
+#endif
+
+int sweet_j7_surface_import(uint32_t surface_id, unsigned plane, uint32_t *handle);
+
+typedef struct { int fd; uint32_t surface, plane; int is_bo; uint32_t bo_handle; } J7SurfaceFd;
+static J7SurfaceFd g_surf[256];
+static pthread_mutex_t g_surf_lock = PTHREAD_MUTEX_INITIALIZER;
+
+int vmg_drm_surface_fd(int device_fd, uint32_t surface_id, unsigned plane)
+{
+    (void)device_fd;
+#if TARGET_OS_IPHONE
+    IOSurfaceRef s = IOSurfaceLookup(surface_id);
+    if (!s) return -1;
+    size_t total = IOSurfaceGetAllocSize(s);
+    size_t plane_off = IOSurfaceGetPlaneCount(s)
+        ? (size_t)((uint8_t *)IOSurfaceGetBaseAddressOfPlane(s, plane) - (uint8_t *)IOSurfaceGetBaseAddress(s)) : 0;
+    size_t size = total - plane_off;
+    CFRelease(s);
+#else
+    (void)plane;
+    size_t size = 0;
+#endif
+    const char *tmp = getenv("TMPDIR");
+    char buf[1024];
+    snprintf(buf, sizeof buf, "%s/sweetmtl-surface-XXXXXX", tmp ? tmp : "/tmp");
+    int fd = mkstemp(buf);
+    if (fd < 0) return -1;
+    unlink(buf);
+    if (ftruncate(fd, (off_t)size)) { close(fd); return -1; }
+    pthread_mutex_lock(&g_surf_lock);
+    for (unsigned i = 0; i < 256; i++)
+        if (!g_surf[i].fd) { g_surf[i] = (J7SurfaceFd){ fd, surface_id, plane, 0, 0 }; break; }
+    pthread_mutex_unlock(&g_surf_lock);
+    return fd;
+}
+
+int vmg_drm_bo_fd(int device_fd, uint32_t handle)
+{
+    (void)device_fd;
+    int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    pthread_mutex_lock(&g_surf_lock);
+    unsigned i = 0;
+    for (; i < 256 && g_surf[i].fd; i++) { }
+    if (i < 256) g_surf[i] = (J7SurfaceFd){ fd, 0, 0, 1, handle };
+    pthread_mutex_unlock(&g_surf_lock);
+    if (i == 256) { close(fd); return -1; }
+    return fd;
+}
+
+void vmg_drm_surface_fd_close(int fd)
+{
+    pthread_mutex_lock(&g_surf_lock);
+    for (unsigned i = 0; i < 256; i++) if (g_surf[i].fd == fd) g_surf[i].fd = 0;
+    pthread_mutex_unlock(&g_surf_lock);
+    if (fd >= 0) close(fd);
+}
+
+// Called by drmPrimeFDToHandle (sweet_drm_mali.c) with one of those fds.
+int sweet_drm_surface_fd_import(int prime_fd, uint32_t *handle)
+{
+    J7SurfaceFd e = { 0 };
+    pthread_mutex_lock(&g_surf_lock);
+    for (unsigned i = 0; i < 256; i++)
+        if (g_surf[i].fd == prime_fd && prime_fd >= 0) { e = g_surf[i]; break; }
+    pthread_mutex_unlock(&g_surf_lock);
+    if (!e.fd) { errno = ENOENT; return -1; }
+    if (e.is_bo) { *handle = e.bo_handle; return 0; }
+    int r = sweet_j7_surface_import(e.surface, e.plane, handle);
+    if (r) { errno = -r; return -1; }
+    return 0;
+}
 
 // No cross-process promise on this kernel: the driver keeps copying surfaces instead (vmg_exec.c treats a
 // failure here as "promise not available").

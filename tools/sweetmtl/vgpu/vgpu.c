@@ -54,8 +54,8 @@ static const struct vgpu_backend *backend(void)
 #endif
 #if TARGET_OS_OSX
         if (env && !strcmp(env, "iokit")) g_backend = &vgpu_backend_iokit;
-#endif
         if (env && !strcmp(env, "mock")) g_backend = &vgpu_backend_mock;
+#endif
 #if TARGET_OS_IPHONE
         if (env && !strcmp(env, "j7")) g_backend = &vgpu_backend_j7;
 #endif

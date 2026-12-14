@@ -5,13 +5,9 @@ name: sweetmtl-build
 # classes and the J7 vgpu/DRM back-ends (tools/sweetgl-mali/sweet_drm_mali.c).  Artifact:
 # SweetMTLDriver.bundle, for /System/Library/Extensions on the phone.
 on:
+  # Dispatch only: a push trigger plus a dispatch starts two runs, and the concurrency group below
+  # cancels one of them.
   workflow_dispatch:
-  push:
-    paths:
-      - tools/sweetmtl/**
-      - tools/sweetgl-mali/sweet_drm_mali.c
-      - tools/sweetgl-mali/sweet_drm_mali.h
-      - .github/workflows/sweetmtl-build.yml
 
 concurrency:
   group: sweetmtl-${{ github.ref }}

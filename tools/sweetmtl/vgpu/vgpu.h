@@ -50,7 +50,9 @@ struct vgpu_backend {
 // Not built for iOS here: the J7 back-end is the one that reaches the kernel (vgpu_j7.c).
 extern const struct vgpu_backend vgpu_backend_iokit;
 #endif
+#if TARGET_OS_OSX
 extern const struct vgpu_backend vgpu_backend_mock;
+#endif
 #if TARGET_OS_IPHONE
 // SweetMTL: the J7 Prime's A5XELTEGPU kernel client (tools/sweetgl-mali/sweet_drm_mali.c), see vgpu_j7.c.
 extern const struct vgpu_backend vgpu_backend_j7;

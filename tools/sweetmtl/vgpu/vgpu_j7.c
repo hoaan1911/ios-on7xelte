@@ -330,4 +330,21 @@ static int j7_munmap(void *conn, void *addr, size_t size)
     return sweet_drm_bo_unmap(addr, size);
 }
 
+// drmPrimeFDToHandle path (j7_drm_xnu.c): the surface as a BO, on the one connection this process uses.
+int
+sweet_j7_surface_import(uint32_t surface_id, unsigned plane, uint32_t *handle)
+{
+    static J7Conn *shared;
+    if (!shared) {
+        void *conn = NULL;
+        if (j7_open(&conn)) return -ENODEV;
+        shared = conn;
+    }
+    struct vgpu_import_iosurface v = { .surface_id = surface_id, .plane = plane };
+    int r = j7_import_iosurface(shared, &v);
+    if (r) return r;
+    *handle = v.handle;
+    return 0;
+}
+
 const struct vgpu_backend vgpu_backend_j7 = { "j7", j7_open, j7_close, j7_ioctl, j7_mmap, j7_munmap };

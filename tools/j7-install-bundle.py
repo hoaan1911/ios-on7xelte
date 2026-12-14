@@ -13,30 +13,101 @@ loads the bundle and the driver logs `vmg: device ready: Mali-T830 (panfrost)`.
 """
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 
 MOUNT = '/tmp/j7iosroot'
 
 
+def find_adb():
+    """Return the adb program, looking on PATH and in the usual SDK and platform-tools folders."""
+    names = ('adb.exe', 'adb') if os.name == 'nt' else ('adb',)
+    for name in names:
+        hit = shutil.which(name)
+        if hit:
+            return hit
+
+    home = os.path.expanduser('~')
+    dirs = [os.getcwd(), os.path.join(os.getcwd(), 'platform-tools')]
+    for root in (os.environ.get('ANDROID_HOME'), os.environ.get('ANDROID_SDK_ROOT')):
+        if root:
+            dirs += [root, os.path.join(root, 'platform-tools')]
+    local = os.environ.get('LOCALAPPDATA')
+    if local:
+        dirs.append(os.path.join(local, 'Android', 'Sdk', 'platform-tools'))
+    dirs += [
+        os.path.join(home, 'AppData', 'Local', 'Android', 'Sdk', 'platform-tools'),
+        os.path.join(home, 'Downloads', 'platform-tools'),
+        os.path.join(home, 'Downloads', 'platform-tools-latest-windows', 'platform-tools'),
+        os.path.join(home, 'platform-tools'),
+        os.path.join(os.sep, 'platform-tools'),
+    ]
+    for d in dirs:
+        for name in names:
+            path = os.path.join(d, name)
+            if os.path.isfile(path):
+                return path
+    return None
+
+
+def pick_device(listing):
+    """Return (serial, state) from `adb devices` output, or (None, message)."""
+    found = []
+    for line in listing.splitlines():
+        line = line.strip()
+        if not line or line.startswith('List of devices') or line.startswith('*'):
+            continue
+        parts = line.split()
+        if len(parts) >= 2:
+            found.append((parts[0], parts[1]))
+    # TWRP reports its state as "recovery", a booted Android as "device".
+    usable = [(s, st) for s, st in found if st in ('device', 'recovery')]
+    if usable:
+        return usable
+    return found
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('bundle', help='SweetMTLDriver.bundle directory from the sweetmtl-build artifact')
-    ap.add_argument('--adb', default='adb')
+    ap.add_argument('--adb', default=None, help='path to adb (default: find it on PATH and in the SDK folders)')
     ap.add_argument('--dev', default='/dev/block/by-name/USERDATA')
     args = ap.parse_args()
 
     if not os.path.isdir(args.bundle) or not os.path.isfile(os.path.join(args.bundle, 'SweetMTLDriver')):
         sys.exit(f'{args.bundle} is not a SweetMTLDriver.bundle (no SweetMTLDriver binary)')
 
+    adb_path = args.adb or find_adb()
+    if not adb_path:
+        sys.exit('cannot find adb. Download platform-tools, then run this again with\n'
+                 '  python tools/j7-install-bundle.py <bundle> --adb "C:\\platform-tools\\adb.exe"')
+    print(f'adb = {adb_path}')
+
+    serial = None
+
     def adb(*a, check=True):
-        r = subprocess.run([args.adb, *a], capture_output=True, text=True)
+        cmd = [adb_path, *a] if serial is None else [adb_path, '-s', serial, *a]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True)
+        except OSError as e:
+            sys.exit(f'cannot run {adb_path}: {e}')
         if check and r.returncode != 0:
             sys.exit(f'adb {" ".join(a)} failed: {r.stderr.strip() or r.stdout.strip()}')
         return r.stdout
 
-    if 'device' not in adb('devices'):
-        sys.exit('no adb device (boot TWRP and plug the phone in)')
+    devices = pick_device(adb('devices'))
+    usable = [d for d in devices if d[1] in ('device', 'recovery')]
+    if not usable:
+        if not devices:
+            sys.exit('no adb device: boot TWRP, plug the phone in, then run "adb devices"')
+        sys.exit('no usable adb device: ' + ', '.join(f'{s} is {st}' for s, st in devices) +
+                 ' (accept the prompt on the phone, or turn on USB debugging)')
+    serial = usable[0][0]
+    if len(usable) > 1:
+        print('more than one device: using ' + serial + ' (unplug the others to be sure)')
+    print(f'device = {serial} ({usable[0][1]})')
+
     if ' /data ' in adb('shell', 'mount', check=False):
         sys.exit('/data is mounted: unmount it in TWRP first (USERDATA must not be in use)')
 

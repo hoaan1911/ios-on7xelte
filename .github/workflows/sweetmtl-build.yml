@@ -1,0 +1,146 @@
+name: sweetmtl-build
+
+# Builds the Metal driver for the J7 Prime (Mali-T830) from the vendored Viva Metal sources in
+# tools/sweetmtl: Mesa 26.2 Panfrost (Midgard) for iOS 16 arm64, the vmg back-end, the Metal plug-in
+# classes and the J7 vgpu/DRM back-ends (tools/sweetgl-mali/sweet_drm_mali.c).  Artifact:
+# SweetMTLDriver.bundle, for /System/Library/Extensions on the phone.
+on:
+  # Dispatch only: a push trigger plus a dispatch starts two runs, and the concurrency group below
+  # cancels one of them.
+  workflow_dispatch:
+
+concurrency:
+  group: sweetmtl-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 240
+    env:
+      JOBS: 3
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_NOHASHDIR: "true"
+      VIVA_CCACHE: ccache
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools
+        run: |
+          brew install llvm spirv-llvm-translator spirv-tools zstd pkgconf ccache || true
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          "$(brew --prefix llvm)/bin/llvm-config" --version
+
+      - name: Restore ccache
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: ccache-${{ github.run_id }}
+          restore-keys: ccache-
+
+      - name: Restore venv + Mesa source
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tools/sweetmtl/.venv
+            tools/sweetmtl/mesa/src
+          key: sweetmtl-src-${{ github.run_id }}
+          restore-keys: sweetmtl-src-
+
+      - name: Restore Mesa macOS build
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tools/sweetmtl/mesa/build-macos
+            tools/sweetmtl/mesa/out/macos
+            tools/sweetmtl/libdrm-xnu/out
+          key: sweetmtl-macos-${{ github.run_id }}
+          restore-keys: sweetmtl-macos-
+
+      - name: Restore Mesa iOS build
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tools/sweetmtl/mesa/build-ios
+            tools/sweetmtl/out/lib
+            tools/sweetmtl/out/ios-arm64.ini
+          key: sweetmtl-ios-${{ github.run_id }}
+          restore-keys: sweetmtl-ios-
+
+      - name: Mesa host tools (macOS)
+        run: bash mesa/build.sh macos-nosmoke
+        working-directory: tools/sweetmtl
+
+      - name: Mesa for iOS (Panfrost, Midgard)
+        run: bash build.sh mesa
+        working-directory: tools/sweetmtl
+
+      - name: Metal driver bundle
+        run: bash build.sh driver
+        working-directory: tools/sweetmtl
+
+      - name: Save ccache
+        if: always()
+        run: ccache -s | head -20 || true
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: .ccache
+          key: ccache-${{ github.run_id }}
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            tools/sweetmtl/.venv
+            tools/sweetmtl/mesa/src
+          key: sweetmtl-src-${{ github.run_id }}
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            tools/sweetmtl/mesa/build-macos
+            tools/sweetmtl/mesa/out/macos
+            tools/sweetmtl/libdrm-xnu/out
+          key: sweetmtl-macos-${{ github.run_id }}
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            tools/sweetmtl/mesa/build-ios
+            tools/sweetmtl/out/lib
+            tools/sweetmtl/out/ios-arm64.ini
+          key: sweetmtl-ios-${{ github.run_id }}
+
+      - name: Package
+        if: always()
+        run: |
+          mkdir -p dist
+          if [ -d tools/sweetmtl/out/SweetMTLDriver.bundle ]; then
+            cp -R tools/sweetmtl/out/SweetMTLDriver.bundle dist/
+            ( cd dist && zip -qry SweetMTLDriver.zip SweetMTLDriver.bundle )
+          fi
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sweetmtl-dylib
+          path: |
+            dist/SweetMTLDriver.zip
+            tools/sweetmtl/out/lib/mesa-libs.txt
+          if-no-files-found: warn
+          retention-days: 14
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sweetmtl-logs
+          path: |
+            tools/sweetmtl/mesa/build-ios/meson-logs
+            tools/sweetmtl/mesa/build-macos/meson-logs
+            tools/sweetmtl/out/ios-arm64.ini
+          if-no-files-found: ignore
+          retention-days: 7

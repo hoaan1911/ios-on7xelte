@@ -783,10 +783,17 @@ drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime_fd)
     return -ENOSYS;
 }
 
+/* The Metal driver (tools/sweetmtl/j7_drm_xnu.c) turns the fd it made for a surface (or for one of our BOs)
+ * into a handle; the GL-only image does not define this and answers ENOSYS as before. */
+__attribute__((weak)) int sweet_drm_surface_fd_import(int prime_fd, uint32_t *handle);
+
 int
 drmPrimeFDToHandle(int fd, int prime_fd, uint32_t *handle)
 {
-    (void)fd; (void)prime_fd; (void)handle;
+    (void)fd;
+    if (sweet_drm_surface_fd_import && sweet_drm_surface_fd_import(prime_fd, handle) == 0) {
+        return 0;
+    }
     return -ENOSYS;
 }
 

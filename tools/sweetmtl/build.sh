@@ -41,7 +41,7 @@ driver() {
   local CF OBJ
   CF="$(sed -e 's/-std=[a-z0-9]*//' "$GPU/mesa/out/macos/cflags.txt" | tr '\n' ' ' | sed "s|$GPU/mesa/out/macos/include/build|$GPU/mesa/build-ios|g; s|-DHAVE_LLVMPIPE||; s|-DDRAW_LLVM_AVAILABLE=1||; s|-DLLVM_IS_SHARED=1||")"
   OBJ="$OUT/obj"; mkdir -p "$OBJ"
-  local INC="-I$GPU/vgpu -I$GPU/uapi -I$GPU/driver -I$GPU/driver/isa -I$GPU/libdrm-xnu/include -I$GPU/libdrm-xnu/include/libdrm"
+  local INC="-I$GPU/ios/compat -I$GPU/vgpu -I$GPU/uapi -I$GPU/driver -I$GPU/driver/isa -I$GPU/libdrm-xnu/include -I$GPU/libdrm-xnu/include/libdrm"
   # this port's DRM layer and the J7 back-end
   $CC $TARGET -O2 -g -Wall -Wno-unused-parameter -Wno-four-char-constants \
       -I"$ROOT/tools/sweetgl-mali" -I"$ROOT/tools/sweetgl-mali/include" -I"$ROOT/tools/sweetgl-mali/test/include" \

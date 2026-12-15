@@ -3,6 +3,8 @@
 #import <objc/runtime.h>
 #import <os/lock.h>
 #import <os/log.h>
+#import <fcntl.h>
+#import <unistd.h>
 
 int gTSMtlLogOn, gTSMtlTraceOn;
 
@@ -11,6 +13,13 @@ __attribute__((constructor)) static void TSMtlLogInit(void) {
     gTSMtlLogOn = v && *v && *v != '0';
     v = getenv("TSMTL_TRACE");
     gTSMtlTraceOn = v && *v && *v != '0';
+}
+
+// vmg.env is read after the bundle's constructors ran (vmg_device_create), so a TSMTL_LOG set there
+// must be applied again. Called by vmg_screen.c's load_env_file().
+void TSMtlLogEnvChanged(void) {
+    const char *v = getenv("TSMTL_LOG");
+    if (v) gTSMtlLogOn = *v && *v != '0';
 }
 
 int gTSMtlDrawTrace, gTSMtlDrawTraceArmed, gTSMtlDrawTraceHeavy;
@@ -92,6 +101,18 @@ static os_log_t TSLogHandle(TSLogCategory c) {
     return handles[c];
 }
 
+// The daemons that load the driver (backboardd, SpringBoard) write stderr to /dev/null, so their
+// os_log lines never reach the boot console. Append the same line to /dev/console: that device is
+// writable by the mobile user, and where it is not, the kernel's /dev/null tee still prints it.
+static void TSMtlConsoleWrite(const char *tag, const char *msg) {
+    static int fd = -2;
+    if (fd == -2) fd = open("/dev/console", O_WRONLY | O_APPEND);
+    // Where /dev/console cannot be opened, /dev/null is the kernel's tee (patch 0048 prints those
+    // writes as |<process>| text).
+    if (fd == -1) fd = open("/dev/null", O_WRONLY);
+    if (fd >= 0) dprintf(fd, "vmg[%s:%d]: %s%s\n", getprogname(), (int)getpid(), tag, msg);
+}
+
 void TSMtlLogAt(TSLogCategory category, _Atomic uint32_t *site, NSString *fmt, ...) {
     static const os_log_type_t types[TSLogCategoryCount] = {
         OS_LOG_TYPE_INFO, OS_LOG_TYPE_DEFAULT, OS_LOG_TYPE_ERROR, OS_LOG_TYPE_DEFAULT, OS_LOG_TYPE_DEFAULT, OS_LOG_TYPE_DEFAULT,
@@ -110,10 +131,13 @@ void TSMtlLogAt(TSLogCategory category, _Atomic uint32_t *site, NSString *fmt, .
         va_end(ap);
     }
     os_log_with_type(log, types[category], "%{public}s", msg.UTF8String);
+    static const char *tags[TSLogCategoryCount] = { "", "warning: ", "error: ", "unimplemented: ", "", "", "compute: ", "glass: " };
     if (gTSMtlLogOn && category != TSLogStats) {
-        static const char *tags[TSLogCategoryCount] = { "", "warning: ", "error: ", "unimplemented: ", "", "", "compute: ", "glass: " };
         fprintf(stderr, "[TSMtl] %s%s\n", tags[category], msg.UTF8String);
     }
+    // TSMTL_LOG=1 takes every line; warnings and errors always go to the console.
+    if ((gTSMtlLogOn && category != TSLogStats) || category == TSLogWarning || category == TSLogError)
+        TSMtlConsoleWrite(tags[category], msg.UTF8String);
 }
 
 #pragma mark - Catch-all

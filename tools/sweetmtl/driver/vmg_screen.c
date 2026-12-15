@@ -58,12 +58,19 @@ static void load_env_file(void)
         setenv(line, eq + 1, 0);
     }
     fclose(f);
+    // This file is read after the bundle loaded, so TSMTL_LOG in it has to wake the logger too.
+    extern void TSMtlLogEnvChanged(void);
+    TSMtlLogEnvChanged();
     // VMG_STDERR=PATH: the driver's messages of processes whose stderr goes nowhere (backboardd), appended to PATH.
     // VMG_STDERR=auto: <the process's own temporary directory>/vmgerr, which sandboxed daemons (chronod) may write.
     const char *err = getenv("VMG_STDERR");
     if (err && *err) {
         char path[1024], dir[PATH_MAX] = "";
-        if (!strcmp(err, "auto")) {
+        if (!strcmp(err, "console")) {
+            // The boot console: the log a serial capture sees, for processes whose stderr goes to /dev/null.
+            if (freopen("/dev/console", "a", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
+            return;
+        } else if (!strcmp(err, "auto")) {
             if (!confstr(_CS_DARWIN_USER_TEMP_DIR, dir, sizeof dir)) strcpy(dir, "/private/var/tmp/");
             snprintf(path, sizeof path, "%svmgerr.%s.%d", dir, getprogname(), (int)getpid());
         } else {

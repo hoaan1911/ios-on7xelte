@@ -2306,3 +2306,28 @@ in TWRP, then boot.
 
 NOT CLAIMED: `write` has not run on the phone. Whether the saved image still has `/private/var`, and
 whether a full write fixes the keybag boot, are unobserved.
+
+## 2026-12-15 — the saved image cannot be inspected on macOS; build a fresh root in a new private repo
+
+**Device-side check (`inspect` on the saved `device/USERDATA-before.img`).** macOS refused the dirty
+image: `could not mount the repaired copy device/USERDATA-before.img.look either: nothing was written
+to device/USERDATA-before.img`. The clone's `fsck_hfs` cannot repair the catalog (`Invalid node
+structure`), so neither the image nor the phone can be checked or repaired from the Mac. The user
+chose a fresh root image instead of more repair attempts.
+
+**New private repository.** `hoaan1911/j7-ios-root` (private, created 2026-12-15) carries the existing
+`ios-root.yml` workflow and its four tools (`a5xelte-stage-ios-root.sh`, `herolte-tune-ios-root.sh`,
+`hfs-file-extents.py`, `remotezip.py`); the public `ios-on7xelte` repository and its forks are not
+touched. Workflow run `49527754688` (workflow_dispatch: size_mb 20480, ipsw_device iPhone10,2,
+board d21ap, ios_version 16.7.16) was dispatched; it publishes `root.img.gz.part*`, `d21ap.adt`,
+`sweetgl-extents.txt` and `SHA256SUMS` to a release of the private repo.
+
+**Flash tool (code, not device).** `tools/j7-root-extras.py` has a new `flash` mode for that image:
+`flash root.img.gz.part00 root.img.gz.part01 ...` streams the gzip parts, cuts 64 MiB chunks, clears
+all-zero chunks on the phone from `/dev/zero`, gzip-pushes the others to `/tmp`, writes them with `dd`
+and compares the SHA-256 readback; state file `device/USERDATA-flash.state` resumes an interrupted
+run. Checked offline with a fake adb against a file with two gz parts, a zero chunk and a partial
+last chunk: the device copy matched the image and a second run wrote nothing.
+
+NOT CLAIMED: the root build has not finished at this writing, and no image is downloaded, flashed or
+booted. The flash tool has not run on the phone.

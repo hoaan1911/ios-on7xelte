@@ -32,6 +32,11 @@ changed travel over adb -- the phone keeps its first-boot state, so nothing take
           (they are free space in the HFS volume); every written chunk is read back and
           compared.  Interrupted runs resume from device/USERDATA-write.state.
 
+  flash   write a fresh ios-root image (root.img.gz.part00, part01, ...) to USERDATA through
+          TWRP adb.  The gzip stream is cut into 64 MiB chunks; zero chunks are cleared on
+          the phone from /dev/zero, other chunks are gzip'd, pushed to /tmp, written with dd
+          and read back for a SHA-256 comparison.  Resumes from device/USERDATA-flash.state.
+
   inspect list a path inside the pulled image, mounted read-only, without pulling anything again:
             python3 tools/j7-root-extras.py inspect --path Applications --glob '*.appex'
           A phone partition is never unmounted cleanly and macOS will not mount a dirty HFS+
@@ -56,6 +61,7 @@ The tool never touches BOOT: the kernel and the boot arguments are not part of t
 """
 import argparse
 import fnmatch
+import gzip
 import hashlib
 import os
 import plistlib
@@ -868,6 +874,120 @@ def do_write(args):
 
 # ---------------------------------------------------------------- main
 
+class _Parts:
+    """File-like concatenation of split .gz parts."""
+
+    def __init__(self, paths):
+        self.files = [open(p, 'rb') for p in paths]
+
+    def read(self, n=-1):
+        out = b''
+        while self.files and (n < 0 or len(out) < n):
+            data = self.files[0].read(-1 if n < 0 else n - len(out))
+            if not data:
+                self.files.pop(0).close()
+                continue
+            out += data
+        return out
+
+
+def do_flash(args):
+    """Write a split, gzipped ios-root image to USERDATA through TWRP adb.
+
+    TWRP's adbd ignores exec-in and adb shell truncates binary stdin, so the decompressed stream
+    travels as files: 64 MiB chunks; an all-zero chunk is written on the phone from /dev/zero,
+    every other chunk is gzip'd, pushed to /tmp, written at its offset with dd and read back for
+    a SHA-256 comparison.  The state file lets an interrupted run continue."""
+    missing = [p for p in args.parts if not os.path.isfile(p)]
+    if missing:
+        sys.exit(f'missing part(s): {" ".join(missing)}')
+    chunk = args.chunk_mib * MIB
+    phone = Phone(args.adb)
+    dev = phone.userdata(args.dev)
+    size = int(phone.sh(f'blockdev --getsize64 {dev}').strip())
+    done = set()
+    if os.path.isfile(args.state):
+        done = {int(x) for x in open(args.state).read().split()}
+    state = open(args.state, 'a')
+    stream = gzip.GzipFile(fileobj=_Parts(args.parts))
+    zero = bytes(chunk)
+    index = written = skipped = same = 0
+    total = hashlib.sha256()
+    start = time.time()
+    zero_run = None
+
+    def clear(first, end):
+        n = (end - first) * chunk // MIB
+        phone.sh(f'dd if=/dev/zero of={dev} bs=1048576 seek={first * chunk // MIB} '
+                 f'count={n} conv=fsync 2>/dev/null', check=False)
+        for i in range(first, end):
+            state.write(f'{i}\n')
+        state.flush()
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        local = os.path.join(tmpdir, 'chunk.gz')
+        while True:
+            data = stream.read(chunk)
+            if not data:
+                break
+            total.update(data)
+            offset = index * chunk
+            if offset + len(data) > size:
+                sys.exit(f'image is larger than USERDATA ({size} bytes)')
+            if len(data) == chunk and data == zero:
+                if zero_run is None:
+                    zero_run = index
+                skipped += 1
+                index += 1
+                continue
+            if zero_run is not None:
+                clear(zero_run, index)
+                zero_run = None
+            if index in done:
+                same += 1
+                index += 1
+                continue
+            seek = offset // MIB
+            count = -(-len(data) // MIB)
+            want = hashlib.sha256(data).hexdigest()
+            back_cmd = (f'dd if={dev} bs=1048576 skip={seek} count={count} 2>/dev/null | '
+                        f'head -c {len(data)} | sha256sum')
+            if args.diff:
+                back = phone.sh(back_cmd).split()[0]
+                if back == want:
+                    state.write(f'{index}\n')
+                    state.flush()
+                    done.add(index)
+                    same += 1
+                    index += 1
+                    continue
+            with gzip.open(local, 'wb', compresslevel=1) as f:
+                f.write(data)
+            phone.push(local, '/tmp/j7rootchunk.gz')
+            out = phone.sh(f'gzip -dc /tmp/j7rootchunk.gz | dd of={dev} bs=1048576 seek={seek} '
+                           f'conv=fsync 2>&1; rm -f /tmp/j7rootchunk.gz', check=False)
+            back = phone.sh(back_cmd).split()[0]
+            if back != want:
+                sys.exit(f'chunk {index} readback mismatch: {back} != {want}\n{out}')
+            state.write(f'{index}\n')
+            state.flush()
+            done.add(index)
+            written += 1
+            index += 1
+            if index % 8 == 0:
+                rate = index * chunk / MIB / max(time.time() - start, 1)
+                print(f'{index * chunk >> 20} MiB scanned, {written} chunks written, {same} already '
+                      f'there, {skipped} zero chunks, {rate:.0f} MiB/s', flush=True)
+        if zero_run is not None:
+            clear(zero_run, index)
+    state.close()
+    phone.sh('sync')
+    print(f'done: {index * chunk >> 20} MiB image, {written} chunks written now, '
+          f'{len(done)} from earlier runs, {skipped} zero chunks cleared. '
+          f'Image sha256 {total.hexdigest()}.')
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -914,6 +1034,15 @@ def main():
     rs.add_argument('--runs', default=os.path.join('device', 'USERDATA-changed.txt'))
     rs.add_argument('--chunk-mib', type=int, default=32)
 
+    fl = sub.add_parser('flash', help='write an ios-root root.img.gz.part* image to USERDATA')
+    fl.add_argument('--adb', default='adb')
+    fl.add_argument('--dev')
+    fl.add_argument('--state', default=os.path.join('device', 'USERDATA-flash.state'))
+    fl.add_argument('--chunk-mib', type=int, default=64, help='image bytes per chunk (default 64)')
+    fl.add_argument('--diff', action='store_true',
+                    help='read each chunk from the phone first and skip it when it already matches')
+    fl.add_argument('parts', nargs='+', help='root.img.gz.part00 root.img.gz.part01 ...')
+
     wr = sub.add_parser('write', help='write a whole pulled image back to USERDATA')
     wr.add_argument('--adb', default='adb')
     wr.add_argument('--dev')
@@ -945,6 +1074,8 @@ def main():
         return do_inspect(a)
     if a.mode == 'write':
         return do_write(a)
+    if a.mode == 'flash':
+        return do_flash(a)
     # restore only writes ranges; nothing here needs the image mounted
     return do_restore(a)
 

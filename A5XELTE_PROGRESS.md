@@ -2127,4 +2127,26 @@ whether the black frame comes from a failed AIR -> NIR translation, and what abo
 all unobserved. The next log must show `vmg[backboardd:<pid>]: device ready: Mali-T830 (panfrost)`,
 the `J7 G3D: submit by backboardd ...` lines, and any `vmg[...]: error:` line from the driver.
 
-**Build (this change):** none yet.
+**Build (this change):** the files are on `main` (merge commit `71acd1f`; `j7main` at `238fde2`).
+The `xnu` workflow triggers on push to `main` only (not `j7main`), so the merge is what built the kernel.
+- `xnu` run `49436534291` (push, `main`) **succeeded**: the kernel carries `user client opened by %s (pid %d)`
+  and `submit by %s slot=%u jc=%llx seq=%u total=%llu`.
+- `j7-boot` run `49440459403` (kernel run above, board d21ap, iphone8=false, same cmdline as the previous
+  boot) **succeeded**: `artifacts/j7-boot-49440459403/j7-xnu-boot.img`, 16,676,880 bytes, sha256
+  `d58bcdba5abb642ea6d6b6cd0d41793ddf6d1696ef28fcc2cd52f300343a458f`; the cmdline in `payload.bin` is
+  unchanged (`j7gpu=7 j7gpuclk=900 j7fb_flip=0 a5fb_hz=60 j7cpu=0 sweetfb_scale=1 sweetfb_lw=750 sweetfb_lh=1334`).
+- `sweetmtl-build` run `49441900131` (dispatch, `main`) **succeeded**:
+  `artifacts/sweetmtl-49441900131/dist/SweetMTLDriver.bundle` has `vmg.env` (481 bytes, `TSMTL_LOG=1`,
+  `VMG_STDERR=console`) and `vmg[%s:%d]: %s%s` in the binary; tar
+  `device/sweetmtl.tar` (6 members, 14,940,160 bytes) made by `j7-install-bundle.py --make-tar`.
+
+A rerun (`49436263692`) of an earlier dispatch built from the commit pinned when that run was created
+(`ab5df34`, before `vmg.env` existed), so its bundle had no `vmg.env`; the fresh dispatch on `main` is
+the one that ships it. Two earlier attempts (`49436263692`, `49436534291`) were cancelled while queued
+("The job was not acquired by Runner of type hosted") and succeeded on rerun.
+
+NOT CLAIMED: the new BOOT image is not flashed, the new bundle is not pushed to the phone, and the
+phone is not booted with either. Whether Metal composites on the GPU, whether the black frame comes
+from the driver, and what aborts mediaserverd are still unobserved; the next boot log decides them. The
+log now has to show `vmg[<process>:<pid>]: ...` lines from `/dev/console` and `J7 G3D: user client
+opened by <name> (pid N)` / `submit by <name>` lines.

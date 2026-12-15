@@ -2329,5 +2329,14 @@ and compares the SHA-256 readback; state file `device/USERDATA-flash.state` resu
 run. Checked offline with a fake adb against a file with two gz parts, a zero chunk and a partial
 last chunk: the device copy matched the image and a second run wrote nothing.
 
-NOT CLAIMED: the root build has not finished at this writing, and no image is downloaded, flashed or
-booted. The flash tool has not run on the phone.
+**Build result.** Run `49527754688` on `hoaan1911/j7-ios-root` (macos-15) **succeeded**. Private release
+`ios-root-16.7.16-49527754688` (not a draft) holds: `root.img.gz.part00` 1,992,294,400 bytes (sha256
+`92cdb0c4…d678`), `root.img.gz.part01` 1,992,294,400 bytes (sha256 `10be10f6…33d5`), `root.img.gz.part02`
+796,273,669 bytes (sha256 `68d4c9b4…32fd`), `d21ap.adt` 185,432 bytes, `sweetgl-extents.txt`
+(`1811430 16384`, the 64 MiB placeholder), `SHA256SUMS`. The volume is 20480 MiB (20 GiB), iPhone 8
+Plus (d21ap) userland, iOS 16.7.16. The extents file is 14 bytes and names one 16384-block extent for
+`/usr/lib/sweetgl.dylib`, so `j7-push-lib.py` must use this release's extents file, not an older one.
+
+NOT CLAIMED: the image is not downloaded, flashed or booted here. The flash tool has not run on the
+phone. The first boot of a fresh root is the long one (the old root's first boot took hours); a
+log comes after that.

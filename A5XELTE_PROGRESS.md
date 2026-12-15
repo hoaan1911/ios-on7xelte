@@ -2176,3 +2176,49 @@ which takes no reference. No other change.
 
 NOT CLAIMED: the fixed BOOT image is not flashed and not booted. Whether the panic is gone is for the
 next device boot to show.
+
+## 2026-12-15 — the panic is gone, the driver logs land on the console, and every GPU submit returns ENOTTY
+
+**Boot (`boot-log.txt`, one boot of the BOOT image from run `49469366365`, sha256 `83c8d9bb…a45fb3`,
+with the `49441900131` bundle).** No panic. The system reaches SpringBoard. The 0412 patch does what it
+says: `J7 G3D: user client opened by mediaserverd (pid 29)`, `… by backboardd (pid 57)`, then the driver's
+console lines `[TSMtl] device ready: Mali-T830 MC1 (Panfrost) (panfrost)` for both processes and
+`vmg[backboardd:57]: …`. Both processes load the Metal plug-in and create a device on the Mali-T830.
+
+**Why nothing renders.**
+- Not one `J7 G3D: submit by …` line: the kernel's submit selector is never called.
+- Twice: `MESA: error: panfrost_batch_submit failed: 25`. Error 25 is `ENOTTY` from `drmIoctl()`.
+- Mesa 26.2's `panfrost_drm.h` defines a 48-byte `struct drm_panfrost_submit` (`jm_ctx_handle`, `pad`),
+  but `tools/sweetgl-mali/sweet_drm_mali.c` is compiled with the older 40-byte header from
+  `tools/sweetgl-mali/test/include/drm-uapi/panfrost_drm.h`. `DRM_IOCTL_PANFROST_SUBMIT` encodes the
+  struct size, so `drmIoctl()`'s switch did not match the request and fell to `default` → `-ENOTTY`.
+  All other Panfrost ioctls have the same struct size in both headers, which is why device creation,
+  BO allocation and surface import worked. Fix: dispatch on the DRM command (type + number, low 16 bits
+  of the request) and log an unknown request once.
+- The CPU framebuffer path is still the only one that shows frames: `A5XELTE FB: frames=1 … fps=0.1`,
+  `submits=0`, `SWEET FB: swap …`. The screen is black.
+
+**mediaserverd abort (cause found).** Every 20-40 s it dies with an uncaught
+`NSInvalidArgumentException`: `-[CMMTLCommandQueue setBackgroundGPUPriority:]: unrecognized selector sent
+to instance …`. `CMMTLCommandQueue` is CoreMedia's wrapper command queue (mediaserverd); that SPI is
+answered by the real driver queue class on stock iOS, not here. Fix: `VMCommandQueue` now implements
+`setGPUPriority:`, `setBackgroundGPUPriority:` and `setCompletionQueue:` as no-ops, and
+`VMInstallCMQueueMethods()` adds no-op versions of those three selectors to any loaded `CMMTL*` class
+that lacks them (called at device creation and at `newCommandQueue`). The unknown-request log above
+and the no-op priority methods are the only diagnostics added; no kernel change.
+
+**Build (this change).** Commit `bc73231` on `j7main`, fast-forwarded to `main`. `sweetmtl-build` run
+`49517140893` (workflow_dispatch, `main`) **succeeded**: `artifacts/sweetmtl-49517140893/dist/SweetMTLDriver.bundle`
+(`SweetMTLDriver` 14,931,984 bytes, sha256 `588819d46b53c77ff0eb85ecce9ae8757015ddffff26934c2af34ed0d7dba73e`,
+`vmg.env` has `TSMTL_LOG=1` and `VMG_STDERR=console`); `device/sweetmtl.tar` rebuilt, 14,940,160 bytes,
+sha256 `9d43fc8ce5311e9530d321c549f4cb6edaf6ac1bce0fd94df6ea0828fc29a9bc`. The BOOT image is unchanged
+(`83c8d9bb…a45fb3`).
+
+NOT CLAIMED: the new bundle is not installed on the phone and not booted. GPU rendering, frame rate and
+the end of the mediaserverd restart loop are unobserved. Next boot log must show `J7 G3D: submit by
+backboardd …` (or another client), no `panfrost_batch_submit failed`, and no `CMMTLCommandQueue`
+exception.
+
+**To test on the phone (driver only, no BOOT reflash).** On macOS:
+`python3 tools/j7-install-bundle.py artifacts/sweetmtl-49517140893/dist/SweetMTLDriver.bundle --make-tar device/sweetmtl.tar`
+(already built above) then `sudo python3 tools/j7-root-extras.py push --tar device/sweetmtl.tar`.

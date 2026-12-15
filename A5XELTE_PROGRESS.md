@@ -2052,3 +2052,79 @@ NOT CLAIMED: the bundle has not been installed, the kernel image has not been fl
 loaded the plug-in, and no frame rate is measured.  The Midgard shader path (AIR -> NIR -> Panfrost) and
 IOSurface import through the surface fds are unexercised on the device; the first boot may well fail in
 the driver, and the log from it is what decides the next fix.
+
+## 2026-12-14 — the Metal bundle install meets TWRP's missing hfsplus driver
+
+**The installer reached the phone and stopped at the mount.** On the Windows PC,
+`python tools/j7-install-bundle.py artifacts/sweetmtl-49202337399/dist/SweetMTLDriver.bundle` found adb
+(after the script learned to search for `adb.exe` and to read the state column, since the old
+`'device' in adb devices` test always passed on the header line), reported
+`device = … (recovery)` and `USERDATA = /dev/block/mmcblk0p25`, then `mount -t hfsplus -o rw` exited 1
+with no further text.  Nothing was written.  That is the same limit the gallery push recorded: this
+recovery kernel cannot mount HFSX at all, and `/proc/filesystems` on the phone is what decides whether
+the driver is absent or the volume is merely dirty.
+
+The installer now reads `/proc/filesystems`, retries `hfsplus` and `hfs` with `-o rw` and `-o rw,force`,
+and reports which case it met; a refused mount no longer ends in one line.  Because the phone cannot
+mount that volume, the bundle travels the gallery's route instead:
+`--make-tar` packs it as `System/Library/Extensions/SweetMTLDriver.bundle` with `root:root` owners and
+`tools/j7-root-extras.py push --tar` writes only the changed 4 KiB blocks from a PC that mounts HFS+
+(macOS is native for it).  That push was checked locally: the tar is accepted as one install unit, the
+files land with 0755/0644, and a second run reports the unit complete and writes nothing.
+
+NOT CLAIMED: no bundle has been written to the phone by either route, the kernel image is not flashed,
+Metal has not loaded the plug-in, and no frame rate is measured.  Both installers were exercised with a
+simulated adb only; the phone's `/proc/filesystems` and the macOS pull are unmeasured.
+
+**2026-12-14 follow-up — macOS cannot fsck this phone's HFSX catalog.** On the Hackintosh,
+`fsck_hfs -fy` (and `-r`/`-R`) report `Invalid node structure` in the catalog B-tree and refuse to
+repair it, so the read-write mount fails with `EINVAL` even after fsck. The read-only mount
+(`mount -t hfs -o rdonly`) succeeds and the files look right.  `tools/j7-root-extras.py` now falls
+back to `mount_hfs -j` (ignore the journal) for the read-write mount and refreshes the journal with
+disable/enable before writing, so the image ends with a clean journal.  Pushed as commit `7b64ef0`.
+Still unverified on the real image: no bundle written yet.
+
+## 2026-12-15 — the Metal bundle is on the phone and its devices are created; the log it writes goes nowhere
+
+**What the phone did (boot log `boot-log (9).txt`, one boot of the 0411 image with the bundle installed
+by `push --tar`: 15 runs, 17.9 MiB written and read back identical).** The kernel side is up:
+`J7 G3D: serving user clients (gpu_id=08300010, cores on, AS0 up, page-table pool 16384 tables)`, and
+seven `J7 G3D: user client opened` lines follow. Five of those clients do only one thing after the open:
+`J7 G3D client: sweet_drm: heap BO of 131072 KiB is 32768 KiB`. That line is Panfrost's tiler heap
+(`bo_create` with `PANFROST_BO_HEAP`), so each of them ran a Panfrost screen creation and submitted
+nothing. Read as a hint, not proof: if those opens are the Metal plug-in (the OpenGL bridge is inserted
+into backboardd only), then Metal found `IOAcceleratorES` with `MetalPluginName`, loaded
+`SweetMTLDriver.bundle` and `VMDevice` reached the GPU. The two clients that map their 32 MiB heap and
+then IOSurfaces (8160 KiB, 1080x1920 and 750x1334) carry the compositor's set. The new process names in
+`0412` are what turn this from a hint into a fact.
+
+**What the log cannot show.** The driver logs through `os_log` (subsystem `com.terascale.mtlshim`) and
+stderr; backboardd, SpringBoard and the media server write stderr to `/dev/null`, so none of it reached
+the console. The log says nothing about `vmg: device ready` — that string is not evidence the plug-in
+failed, it is evidence the log path is missing. The display still comes from the CPU: the framebuffer
+perf window reads `frames=2 elapsed_ms=5343 fps=0.3`, `submits=0`. The frame is black.
+
+**mediaserverd.** It aborts every 20-40 s: `sig 6 code 0x0`, the same `pc 0x20de57198`,
+`lr 0x21d3e65f8` and ten-frame dyld-cache backtrace each time, and the exit reason is namespace
+`SIGNAL` (2), code 6 — a plain SIGABRT with no payload string, so the log cannot name the assert.
+It runs one of the five Metal devices, so a driver-side assert is as likely as an audio one; the
+driver's own errors now reach the console and will say which. Not fixed in this change.
+
+**What changed (code, not device).**
+- `tools/sweetmtl/driver/metal/VMCommon.m` appends warnings and errors (and every line with
+  `TSMTL_LOG=1`) to `/dev/console` as `vmg[<process>:<pid>]: ...`; `os_log` and stderr are unchanged.
+- `tools/sweetmtl/driver/vmg_screen.c` accepts `VMG_STDERR=console` (reopen stderr on `/dev/console`)
+  and re-reads `TSMTL_LOG` after `vmg.env`, which is read at device creation, after the bundle's
+  constructors ran.
+- `tools/sweetmtl/ios/vmg.env` (`TSMTL_LOG=1`, `VMG_STDERR=console`) is copied into the bundle by
+  `build.sh`, so the next bundle logs from its first device without a phone-side edit.
+- `xnu/patches/0412-j7-name-the-gpu-client-process.patch` prints the process name and pid on each
+  `J7 G3D: user client opened`, and the first six submits of every client (slot, job chain, sequence,
+  total submits). Now the log says which process owns each device and whether it submits work.
+
+NOT CLAIMED: nothing here is built, pushed, flashed or booted. Whether Metal composites the frame,
+whether the black frame comes from a failed AIR -> NIR translation, and what aborts mediaserverd are
+all unobserved. The next log must show `vmg[backboardd:<pid>]: device ready: Mali-T830 (panfrost)`,
+the `J7 G3D: submit by backboardd ...` lines, and any `vmg[...]: error:` line from the driver.
+
+**Build (this change):** none yet.

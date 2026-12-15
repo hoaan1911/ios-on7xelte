@@ -10,12 +10,21 @@ wrong device or a different partition cannot be written.
 
 Booting after this needs the kernel with patch 0411 (the IOAcceleratorES service) and j7gpu=7; Metal then
 loads the bundle and the driver logs `vmg: device ready: Mali-T830 (panfrost)`.
+
+When the recovery has no hfsplus driver, the bundle cannot be copied on the phone. The fallback is to
+edit the volume on a PC that can mount HFS+ (macOS or Linux):
+
+  python tools/j7-install-bundle.py SweetMTLDriver.bundle --make-tar device/sweetmtl.tar
+  sudo python3 tools/j7-root-extras.py push --tar device/sweetmtl.tar
+
+`--make-tar` needs no phone and no HFS+ support, so it also runs on Windows.
 """
 import argparse
 import os
 import shutil
 import subprocess
 import sys
+import tarfile
 
 MOUNT = '/tmp/j7iosroot'
 
@@ -51,6 +60,33 @@ def find_adb():
     return None
 
 
+def make_tar(bundle, out):
+    """Pack the bundle for `tools/j7-root-extras.py push --tar`, which edits the volume on the PC.
+
+    Member paths must start at System/ so the tar lands in the real root, and owners must be
+    root:root so the iOS root keeps its ownership.
+    """
+    name = os.path.basename(os.path.normpath(bundle))
+
+    def root_owner(info):
+        info.uid = info.gid = 0
+        info.uname = info.gname = 'root'
+        return info
+
+    os.makedirs(os.path.dirname(os.path.abspath(out)) or '.', exist_ok=True)
+    with tarfile.open(out, 'w', format=tarfile.GNU_FORMAT) as t:
+        t.add(bundle, arcname=f'System/Library/Extensions/{name}', filter=root_owner)
+    with tarfile.open(out) as t:
+        names = t.getnames()
+    bad = [n for n in names if not n.startswith(f'System/Library/Extensions/{name}')]
+    if bad:
+        sys.exit(f'{out} has members outside the bundle: {bad[:3]}')
+    print(f'{out}: {len(names)} members, {os.path.getsize(out)} bytes')
+    mono = os.path.join(bundle, os.path.splitext(name)[0])
+    if os.path.isfile(mono):
+        print(f'executable in the tar: System/Library/Extensions/{name}/' + os.path.basename(mono))
+
+
 def pick_device(listing):
     """Return (serial, state) from `adb devices` output, or (None, message)."""
     found = []
@@ -73,10 +109,16 @@ def main():
     ap.add_argument('bundle', help='SweetMTLDriver.bundle directory from the sweetmtl-build artifact')
     ap.add_argument('--adb', default=None, help='path to adb (default: find it on PATH and in the SDK folders)')
     ap.add_argument('--dev', default='/dev/block/by-name/USERDATA')
+    ap.add_argument('--make-tar', metavar='FILE',
+                    help='only pack the bundle into FILE (tar for j7-root-extras.py push); no phone')
     args = ap.parse_args()
 
     if not os.path.isdir(args.bundle) or not os.path.isfile(os.path.join(args.bundle, 'SweetMTLDriver')):
         sys.exit(f'{args.bundle} is not a SweetMTLDriver.bundle (no SweetMTLDriver binary)')
+
+    if args.make_tar:
+        make_tar(args.bundle, args.make_tar)
+        return
 
     adb_path = args.adb or find_adb()
     if not adb_path:
@@ -95,6 +137,18 @@ def main():
         if check and r.returncode != 0:
             sys.exit(f'adb {" ".join(a)} failed: {r.stderr.strip() or r.stdout.strip()}')
         return r.stdout
+
+    def volume_signature(dev):
+        cmd = [adb_path, *(['-s', serial] if serial else []), 'exec-out',
+               f'dd if={dev} bs=1024 count=8 2>/dev/null']
+        try:
+            head = subprocess.run(cmd, capture_output=True).stdout
+        except OSError:
+            return None
+        hits = [pos for pos in (head.find(b'H+'), head.find(b'HX')) if pos >= 0]
+        if not hits:
+            return None
+        return 'HFS+' if head[min(hits):min(hits) + 2] == b'H+' else 'HFSX'
 
     devices = pick_device(adb('devices'))
     usable = [d for d in devices if d[1] in ('device', 'recovery')]
@@ -117,9 +171,42 @@ def main():
     print(f'USERDATA = {dev}')
 
     adb('shell', f'mkdir -p {MOUNT}')
-    r = adb('shell', f'mount -t hfsplus -o rw {dev} {MOUNT}; echo RC=$?', check=False)
-    if 'RC=0' not in r:
-        sys.exit('the recovery cannot mount USERDATA as HFS+ (no hfsplus support): output was\n' + r.strip())
+    # Linux calls the driver hfsplus; some recovery kernels register only the Apple-style name
+    # hfs. Ask the kernel which names exist instead of guessing, then retry with force.
+    filesystems = adb('shell', 'cat /proc/filesystems', check=False)
+    kinds = [k for k in ('hfsplus', 'hfs') if k in filesystems.split()]
+    tried, mounted = [], False
+    for kind in kinds:
+        for opts in ('rw', 'rw,force'):
+            out = adb('shell', f'mount -t {kind} -o {opts} {dev} {MOUNT} 2>&1; echo RC=$?', check=False)
+            tried.append(f'  mount -t {kind} -o {opts}: {" ".join(out.split())}')
+            if 'RC=0' in out:
+                print(f'mounted USERDATA read-write as {kind} ({opts})')
+                mounted = True
+                break
+        if mounted:
+            break
+    r = '\n'.join(tried)
+    if not mounted:
+        sig = volume_signature(dev)
+        if not kinds:
+            sys.exit(
+                f'{dev} holds an HFS+ or HFSX volume, but this recovery kernel\n'
+                f'has no hfsplus driver (/proc/filesystems lists neither hfsplus nor hfs), so the\n'
+                f'phone cannot mount it. That is a limit of TWRP on this phone, not of the bundle.\n'
+                f'The PC must edit the volume instead, from macOS or Linux:\n'
+                f'  1. on this PC:  python tools/j7-install-bundle.py "{args.bundle}" --make-tar device/sweetmtl.tar\n'
+                f'  2. on macOS or Linux, in this repo:  sudo python3 tools/j7-root-extras.py push --tar device/sweetmtl.tar\n'
+                f'See docs/j7-root-extras-push.md. Nothing was written to the phone.')
+        if not sig:
+            sys.exit(f'there is no HFS+ signature in the first 8 KiB of {dev}, so this is not the iOS\n'
+                     f'root: nothing was written. Mount output was\n' + r)
+        sys.exit(f'{dev} is an HFS+ volume and this kernel has the driver, but it refused every mount\n'
+                 f'option. The volume is probably dirty or journaled in a way this recovery cannot\n'
+                 f'repair; the PC route writes it without mounting it on the phone:\n'
+                 f'  python tools/j7-install-bundle.py "{args.bundle}" --make-tar device/sweetmtl.tar\n'
+                 f'  sudo python3 tools/j7-root-extras.py push --tar device/sweetmtl.tar\n'
+                 f'Nothing was written to the phone. Mount output was\n' + r)
 
     try:
         if 'SystemVersion.plist' not in adb('shell', f'ls {MOUNT}/System/Library/CoreServices/SystemVersion.plist', check=False):

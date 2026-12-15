@@ -69,6 +69,7 @@ driver() {
       -framework Foundation -framework Metal -framework IOSurface -framework IOKit -framework QuartzCore -framework CoreGraphics \
       -o "$B/SweetMTLDriver"
   sed -e "s/BUILD_VERSION/$(date +%Y%m%d.%H%M)/" "$GPU/ios/Info.plist" > "$B/Info.plist"
+  cp "$GPU/ios/vmg.env" "$B/vmg.env"   # logging on by default (see the file)
   rm -rf "$B/SweetMTLDriver.dSYM"
   codesign -s - -f "$B"
   echo "bundle: $B"

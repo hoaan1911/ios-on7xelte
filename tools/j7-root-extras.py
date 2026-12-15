@@ -329,7 +329,7 @@ def install(mnt, tar, targets, replace):
     appexes = sum(1 for names in want.values() for name in names if name.endswith('.appex/'))
     print(f'{len(present)} bundle(s) already in /Applications on the phone; the tar carries '
           f'{len(targets)} unit(s), {appexes} of them .appex')
-    if not appexes:
+    if not appexes and any(target.endswith('.app') for target in targets):
         print('WARNING: this tar has no .appex at all, so it cannot supply a widget extension: '
               'rebuild it with "stage --os <mounted OS image> --all-apps"')
     todo, partial = [], {}
@@ -370,21 +370,33 @@ def install(mnt, tar, targets, replace):
 
 
 def sparse_write(out, data):
-    """Write a 4 KiB-aligned buffer, seeking over zero blocks so the image file stays sparse."""
+    """Write a 4 KiB-aligned buffer, seeking over zero blocks so the image file stays sparse.
+
+    Seek once per run of zero blocks, not once per block: a multi-gigabyte free area
+    otherwise costs millions of seek syscalls and stalls the pull for minutes."""
     holes = 0
-    start = None  # first block of the run waiting to be written
+    start = None   # first block of the non-zero run being written
+    hole = 0       # bytes of consecutive zero blocks waiting to be skipped
     total = len(data) // BLOCK
     for k in range(total + 1):
-        zero = k < total and data[k * BLOCK:(k + 1) * BLOCK].count(0) == BLOCK
-        if zero or k == total:
+        is_zero = k < total and data[k * BLOCK:(k + 1) * BLOCK].count(0) == BLOCK
+        if is_zero:
             if start is not None:
                 out.write(data[start * BLOCK:k * BLOCK])
                 start = None
-            if zero:
-                holes += BLOCK
-                out.seek(BLOCK, os.SEEK_CUR)
-        elif start is None:
+            holes += BLOCK
+            hole += BLOCK
+            continue
+        # non-zero block, or the sentinel past the last block: flush any pending hole
+        if hole:
+            out.seek(hole, os.SEEK_CUR)
+            hole = 0
+        if k < total and start is None:
             start = k
+    if start is not None:
+        out.write(data[start * BLOCK:total * BLOCK])
+    if hole:
+        out.seek(hole, os.SEEK_CUR)
     return holes
 
 
@@ -409,6 +421,8 @@ def pull(phone, dev, image, force=False):
     print(f'USERDATA {dev}: {size >> 20} MiB -> {image} (this is the slow part: tens of minutes)')
     step = 8 * MIB
     holes = 0
+    done = 0
+    next_report = 256 * MIB
     with open(image, 'wb') as out:
         p = subprocess.Popen([phone.tool, 'exec-out', f'dd if={dev} bs=1048576 2>/dev/null'],
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -418,10 +432,14 @@ def pull(phone, dev, image, force=False):
             if not chunk:
                 break
             pending += chunk
+            done += len(chunk)
             cut = len(pending) - len(pending) % BLOCK
             if cut:
                 holes += sparse_write(out, pending[:cut])
                 pending = pending[cut:]
+            if done >= next_report:
+                print(f'  pulled {done >> 20} MiB of {size >> 20} MiB', flush=True)
+                next_report += 256 * MIB
         if pending:
             out.write(pending)
         if p.wait():
@@ -506,7 +524,8 @@ def write_runs(phone, dev, image, runs, tmpdir, limit):
             got = phone.sh('wc -c < /tmp/j7blk').strip()
             if got != str(len(data)):
                 sys.exit(f'the block file arrived as {got} of {len(data)} bytes (recovery /tmp full?)')
-            phone.sh(f'dd if=/tmp/j7blk of={dev} bs={BLOCK} seek={off} count={n} conv=fsync || exit 1')
+            phone.sh(f'dd if=/tmp/j7blk of={dev} bs={BLOCK} seek={off} count={n} || exit 1')
+            phone.sh('sync', check=False)
             back = phone.bytes_out(f'dd if={dev} bs={BLOCK} skip={off} count={n} 2>/dev/null')
             back = back[:len(data)]  # the last block of the partition ends at its real size
             if hashlib.sha256(back).digest() != hashlib.sha256(data).digest():
@@ -555,10 +574,41 @@ def attach_image(image, mnt, readonly=False):
     dev = attach(image, '-readonly' if readonly else '-readwrite')
     if not readonly:
         fsck = fsck_cmd()
+        mount_hfs = shutil.which('mount_hfs') or '/sbin/mount_hfs'
         if fsck:
             run([*fsck, dev], check=False)  # the phone never unmounts cleanly
-        run([*SUDO, 'mount', '-t', 'hfs', dev, mnt])
-        return dev, None
+
+        def try_mount(d, ignore_journal=False):
+            """Try a normal (or journal-ignored) mount. Refresh the journal after an
+            ignored-journal mount so the image ends with a clean, empty journal."""
+            if ignore_journal:
+                r = run([*SUDO, mount_hfs, '-j', d, mnt], check=False)
+            else:
+                r = run([*SUDO, 'mount', '-t', 'hfs', d, mnt], check=False)
+            if r.returncode:
+                return False
+            if ignore_journal:
+                # Clear the stale on-disk journal and make a fresh one, so iOS cannot
+                # replay old transactions over the blocks we are about to write.
+                run([*SUDO, 'diskutil', 'disableJournal', mnt], check=False)
+                run([*SUDO, 'diskutil', 'enableJournal', mnt], check=False)
+            return True
+
+        if try_mount(dev):
+            return dev, None
+        # A dirty journal can survive a device-level fsck on some hosts (macOS 26.4,
+        # hackintoshes): re-attach and retry, then fall back to ignoring the journal.
+        run([*SUDO, 'hdiutil', 'detach', dev], check=False)
+        dev = attach(image, '-readwrite')
+        if fsck:
+            run([*fsck, dev], check=False)
+        if try_mount(dev):
+            return dev, None
+        if try_mount(dev, ignore_journal=True):
+            return dev, None
+        run([*SUDO, 'hdiutil', 'detach', dev], check=False)
+        sys.exit(f'could not mount {image} read-write, even ignoring the journal. '
+                 f'Try: sudo mount_hfs -j <dev> <mnt>  by hand, or re-pull a fresh image.')
     if not run([*SUDO, 'mount', '-t', 'hfs', '-o', 'rdonly', dev, mnt], check=False).returncode:
         return dev, None
 

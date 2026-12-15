@@ -1,0 +1,60 @@
+From: j7
+Subject: j7: name the process behind each GPU client and its first submits
+
+The Metal driver opens the same J7MaliUserClient as the OpenGL bridge and
+the kernel log only said "user client opened": with several drivers alive at
+once (backboardd's compositor, SpringBoard, the media server) there is no way
+to tell which process reached the GPU, or whether it submitted anything.
+
+Print the process name and pid on each open, and the first six submits of
+each client (slot, job chain address, sequence number, total submits) under
+the same "J7 G3D:" prefix.  Nothing else changes: the client, the BOs, the
+page tables and the CPU copy are untouched.
+
+Co-Authored-By: dipa-studio <183933817+dipa-studio@users.noreply.github.com>
+
+---
+--- a/iokit/Kernel/arm/A5XELTEGPU.cpp
++++ b/iokit/Kernel/arm/A5XELTEGPU.cpp
+@@ -19,6 +19,7 @@
+ #include <IOKit/IOKitKeys.h>
+ #include <IOKit/IOLocks.h>
+ #include <IOKit/IOMemoryDescriptor.h>
++#include <sys/proc.h>
+ #include <pexpert/pexpert.h>
+ #include <vm/memory_types.h>
+ #include <arm/memory_types.h>
+@@ -1752,6 +1753,7 @@
+ private:
+     task_t fTask;
+     bool ownsRange(uint64_t va);
++    unsigned submitsLogged;
+ };
+ 
+ OSDefineMetaClassAndStructors(J7MaliUserClient, IOUserClient);
+@@ -1763,7 +1765,10 @@
+         return false;
+     }
+     fTask = owningTask;
+-    IOLog("J7 G3D: user client opened\n");
++    submitsLogged = 0;
++    char pname[32] = "?";
++    proc_selfname(pname, sizeof pname);
++    IOLog("J7 G3D: user client opened by %s (pid %d)\n", pname, proc_pid(proc_self()));
+     return true;
+ }
+ 
+@@ -1895,6 +1900,13 @@
+             }
+             args->scalarOutput[0] = seq;
+             args->scalarOutputCount = 1;
++            if (submitsLogged++ < 6) {
++                char pname[32] = "?";
++                proc_selfname(pname, sizeof pname);
++                IOLog("J7 G3D: submit by %s slot=%u jc=%llx seq=%u total=%llu\n", pname,
++                    (unsigned)slot, (unsigned long long)jc, seq,
++                    (unsigned long long)j7mStatSubmits);
++            }
+             ret = kIOReturnSuccess;
+         }
+         break;

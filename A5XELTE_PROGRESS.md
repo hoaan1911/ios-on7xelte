@@ -2222,3 +2222,53 @@ exception.
 **To test on the phone (driver only, no BOOT reflash).** On macOS:
 `python3 tools/j7-install-bundle.py artifacts/sweetmtl-49517140893/dist/SweetMTLDriver.bundle --make-tar device/sweetmtl.tar`
 (already built above) then `sudo python3 tools/j7-root-extras.py push --tar device/sweetmtl.tar`.
+
+## 2026-12-15 — the "boot panic" after the new bundle is keybagd: `/private/var` is missing, and MACH Reboot has no halt path
+
+**Device report.** The user pushed only `device/sweetmtl.tar` (the `49517140893` bundle, same BOOT image
+`83c8d9bb…a45fb3`), booted, and got a panic screen right at boot, before the home screen:
+`panic(cpu 3 caller 0xfffffff887b21c7c): Halt/Restart Timed Out @IOPlatformExpert.cpp:884`, with
+`handshake structure not initialized` below it.
+
+**What the persistent log says (`boot-log.txt`, this boot).** The panic is the second event. The log
+ends at:
+
+```
+exec keybagd
+MKB_INIT: Statfs failed due to:No such file or directory on  (/private/var/)
+MKB_INIT: Could not open /private/var/keybags/systembag.kb: No such file or directory
+MKB_INIT: FATAL KEYBAG ERROR: kb_load
+MKB_INIT: Rebooting...
+FATAL KEYBAG ERROR: kb_load
+REBOOTING INTO RECOVERY MODE.
+...
+MACH Reboot
+```
+
+- The last good boot (same BOOT image, `49441900131` bundle) had
+  `MKB_INIT: mount is with NO CPROTECT:0x1480d000 on  (/private/var/)` then `System Keybag loaded`
+  and `****** DONE MKB_INIT ****`. The SWEET kernel has no data volume (`0031`): `/private/var` is a
+  directory on the HFS root. In this boot that path does not resolve on the root.
+- `Halt/Restart Timed Out` comes after `MACH Reboot`: `PEHaltRestart` never finishes on this port, so
+  `IOShutdownNotificationsTimedOut` panics 30 s after the reboot request. `handshake structure not
+  initialized` is the coredump line, not a cause.
+- **The driver bundle did not cause this.** No backboardd, mediaserverd or Metal line appears before
+  the restart. The bundle is only loaded by processes that link Metal (backboardd through
+  `DYLD_INSERT_LIBRARIES`); none of them starts before keybagd fails at 00:00:42.
+- The write side is the likely culprit. On 2026-12-14 `fsck_hfs` on the Mac reported `Invalid node
+  structure` in the catalog B-tree of this volume, and the last good boot logged
+  `hfs_mark_inconsistent: Runtime corruption detected on IOSROOT`. The host-side push of the tar
+  (macOS HFS mount, `mount_hfs -j` and journal refresh) is the only write between the good boot and
+  this one. This is the working conclusion, not proof: the log shows the missing path, not the write.
+
+**Split test not built.** The requested two-bundle split (ioctl submit fix alone / CMMTL no-op install
+alone) was dropped: the driver never executes in this boot, so neither bundle can change the panic.
+
+**Recovery to try first (undo).** `tools/j7-root-extras.py push` pulls the pre-push image to
+`device/USERDATA-before.img`; `sudo python3 tools/j7-root-extras.py restore --before device/USERDATA-before.img`
+writes back only the changed 4 KiB ranges. That should bring `/private/var` back and boot the previous
+bundle again.
+
+NOT CLAIMED: the undo is not run; the phone is not booted. Whether the restore fixes the keybag boot is
+for the next boot log to show. The driver paths (submit ioctl, CMMTL methods) remain unobserved, as
+before: the `49517140893` bundle has still not run.

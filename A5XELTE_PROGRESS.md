@@ -2165,5 +2165,14 @@ At syscall return `uthread_assert_zero_proc_refcount` saw 1 and panicked (count 
 opened once and did not submit). The diagnostic patch caused the panic, not the GPU driver.
 
 **Fix.** `xnu/patches/0412-j7-name-the-gpu-client-process.patch` now uses `proc_pid(current_proc())`,
-which takes no reference. No other change. Rebuild of the kernel and a new BOOT image follow; no
-device test yet.
+which takes no reference. No other change.
+
+**Build (this fix).** `xnu` run `49468072299` (push `bd38540` on `main`) **succeeded**; the log shows
+`0412-j7-name-the-gpu-client-process.patch` applied and no skip for it. `j7-boot` run `49469366365`
+(kernel run above, board d21ap, iphone8=false, same cmdline) **succeeded**:
+`artifacts/j7-boot-49469366365/j7-xnu-boot.img`, 16,676,880 bytes, sha256
+`83c8d9bb019c645c87f4b0083bfca5783d934d8af28c7c50933ba2af78a45fb3`; `payload.bin` has the same
+491-byte cmdline as run `49440459403` and both `J7 G3D: user client opened by` / `submit by` strings.
+
+NOT CLAIMED: the fixed BOOT image is not flashed and not booted. Whether the panic is gone is for the
+next device boot to show.

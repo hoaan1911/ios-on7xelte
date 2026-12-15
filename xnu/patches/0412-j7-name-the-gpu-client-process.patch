@@ -40,7 +40,7 @@ Co-Authored-By: dipa-studio <183933817+dipa-studio@users.noreply.github.com>
 +    submitsLogged = 0;
 +    char pname[32] = "?";
 +    proc_selfname(pname, sizeof pname);
-+    IOLog("J7 G3D: user client opened by %s (pid %d)\n", pname, proc_pid(proc_self()));
++    IOLog("J7 G3D: user client opened by %s (pid %d)\n", pname, proc_pid(current_proc()));
      return true;
  }
  

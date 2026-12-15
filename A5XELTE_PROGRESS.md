@@ -2150,3 +2150,20 @@ phone is not booted with either. Whether Metal composites on the GPU, whether th
 from the driver, and what aborts mediaserverd are still unobserved; the next boot log decides them. The
 log now has to show `vmg[<process>:<pid>]: ...` lines from `/dev/console` and `J7 G3D: user client
 opened by <name> (pid N)` / `submit by <name>` lines.
+
+## 2026-12-15 — panic on the 0412 boot: proc ref leak in the GPU client log
+
+**Device report (user photo of the screen).** The " + "`j7-xnu-boot.img` from run `49440459403` panics on boot:
+`panic(cpu 0 caller 0xfffffff0077b95f4): Unexpected non zero uu_proc_refcount = 1 (0xffffff53c51fe18) @kern_proc.c:497`.
+The same screen also showed `handshake structure not initialized` and `XNU MMU ON` (an earlier panic
+path on this port); not investigated here.
+
+**Cause (code).** `0412` called `proc_pid(proc_self())` in `J7MaliUserClient::init` and in the submit
+log line. `proc_self()` takes a reference on the current process (`proc_ref_try_fast`); `proc_pid()`
+does not drop it. Each client open and each of the first six submits leaked one `uu_proc_refcount`.
+At syscall return `uthread_assert_zero_proc_refcount` saw 1 and panicked (count 1 = a client that
+opened once and did not submit). The diagnostic patch caused the panic, not the GPU driver.
+
+**Fix.** `xnu/patches/0412-j7-name-the-gpu-client-process.patch` now uses `proc_pid(current_proc())`,
+which takes no reference. No other change. Rebuild of the kernel and a new BOOT image follow; no
+device test yet.

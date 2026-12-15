@@ -26,6 +26,12 @@ changed travel over adb -- the phone keeps its first-boot state, so nothing take
 
   restore undo a push: writes those same ranges back from device/USERDATA-before.img.
 
+  write   write the whole pulled image back to USERDATA.  Use it when restore is not enough:
+          a boot on the pushed root writes to the volume too (journal replay, orphan cleanup),
+          so those blocks are not in the changed-range list.  All-zero chunks are skipped
+          (they are free space in the HFS volume); every written chunk is read back and
+          compared.  Interrupted runs resume from device/USERDATA-write.state.
+
   inspect list a path inside the pulled image, mounted read-only, without pulling anything again:
             python3 tools/j7-root-extras.py inspect --path Applications --glob '*.appex'
           A phone partition is never unmounted cleanly and macOS will not mount a dirty HFS+
@@ -58,6 +64,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zipfile
 
 BLOCK = 4096
@@ -780,6 +787,85 @@ def do_restore(args):
     return 0
 
 
+def do_write(args):
+    """Write a whole pulled image back to USERDATA: the full undo when restore is not enough.
+
+    restore rewrites only the blocks the push changed.  A boot on the pushed root writes to the
+    volume too (journal replay, orphan cleanup), so those blocks stay changed; writing the whole
+    image resets them as well.  Zero chunks are skipped (free space), each written chunk is read
+    back and compared, and the state file lets an interrupted run continue."""
+    if not os.path.isfile(args.image):
+        sys.exit(f'{args.image} does not exist: it is an image "push" pulled '
+                 f'(device/USERDATA-before.img)')
+    phone = Phone(args.adb)
+    dev = phone.userdata(args.dev)
+    size = int(phone.sh(f'blockdev --getsize64 {dev}').strip())
+    have = os.path.getsize(args.image)
+    if have != size:
+        sys.exit(f'{args.image} is {have} bytes, {dev} is {size}: not an image of this partition')
+    with open(args.image, 'rb') as f:
+        head = f.read(8192)
+    if b'H+' not in head and b'HX' not in head:
+        sys.exit(f'{args.image} has no HFS+ volume signature in its first 8 KiB: not the iOS root')
+    chunk = args.chunk_mib * MIB
+    total = -(-size // chunk)
+    done = set()
+    if os.path.isfile(args.state):
+        done = {int(x) for x in open(args.state).read().split()}
+    state = open(args.state, 'a')
+    zero = bytes(chunk)
+    written = skipped = same = 0
+    start = time.time()
+    with tempfile.TemporaryDirectory() as tmp, open(args.image, 'rb') as f:
+        local = os.path.join(tmp, 'chunk.img')
+        for index in range(total):
+            offset = index * chunk
+            data = f.read(chunk)
+            if not data:
+                sys.exit(f'{args.image} ended at {offset} bytes, {dev} is {size}')
+            if len(data) == chunk and data == zero:
+                skipped += 1  # free space in the HFS volume: nothing to restore
+                continue
+            if index in done:
+                same += 1
+                continue
+            off_mib = offset // MIB
+            want = hashlib.sha256(data).hexdigest()
+            count_mib = -(-len(data) // MIB)
+            back_cmd = (f'dd if={dev} bs=1048576 skip={off_mib} count={count_mib} 2>/dev/null | '
+                        f'head -c {len(data)} | sha256sum')
+            if args.diff:
+                back = phone.sh(back_cmd).split()[0]
+                if back == want:
+                    state.write(f'{index}\n')
+                    state.flush()
+                    done.add(index)
+                    same += 1
+                    continue
+            with open(local, 'wb') as out:
+                out.write(data)
+            phone.push(local, '/tmp/j7chunk.img')
+            out = phone.sh(f'dd if=/tmp/j7chunk.img of={dev} bs=1048576 seek={off_mib} '
+                           f'conv=fsync 2>&1; rm -f /tmp/j7chunk.img', check=False)
+            back = phone.sh(back_cmd).split()[0]
+            if back != want:
+                sys.exit(f'chunk {index} readback mismatch: {back} != {want}\n{out}')
+            state.write(f'{index}\n')
+            state.flush()
+            done.add(index)
+            written += 1
+            if (index + 1) % 16 == 0:
+                rate = offset / MIB / max(time.time() - start, 1)
+                print(f'{offset >> 20} MiB of {size >> 20} MiB: {written} chunks written, '
+                      f'{same} already there, {skipped} zero chunks skipped, {rate:.0f} MiB/s',
+                      flush=True)
+    state.close()
+    phone.sh('sync')
+    print(f'done: {total} chunks, {written} written, {same} already there, {skipped} zero chunks '
+          f'skipped. Reboot out of TWRP into the normal boot.')
+    return 0
+
+
 # ---------------------------------------------------------------- main
 
 def main():
@@ -828,6 +914,15 @@ def main():
     rs.add_argument('--runs', default=os.path.join('device', 'USERDATA-changed.txt'))
     rs.add_argument('--chunk-mib', type=int, default=32)
 
+    wr = sub.add_parser('write', help='write a whole pulled image back to USERDATA')
+    wr.add_argument('--adb', default='adb')
+    wr.add_argument('--dev')
+    wr.add_argument('--image', default=os.path.join('device', 'USERDATA-before.img'))
+    wr.add_argument('--state', default=os.path.join('device', 'USERDATA-write.state'))
+    wr.add_argument('--chunk-mib', type=int, default=32, help='bytes per adb push (default 32)')
+    wr.add_argument('--diff', action='store_true',
+                    help='read each chunk from the phone first and skip it when it already matches')
+
     a = ap.parse_args()
     os.makedirs(os.path.dirname(os.path.abspath(
         getattr(a, 'out', None) or getattr(a, 'before', None) or 'device/x')), exist_ok=True)
@@ -848,6 +943,8 @@ def main():
         return do_push(a)
     if a.mode == 'inspect':
         return do_inspect(a)
+    if a.mode == 'write':
+        return do_write(a)
     # restore only writes ranges; nothing here needs the image mounted
     return do_restore(a)
 

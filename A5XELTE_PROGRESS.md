@@ -2272,3 +2272,37 @@ bundle again.
 NOT CLAIMED: the undo is not run; the phone is not booted. Whether the restore fixes the keybag boot is
 for the next boot log to show. The driver paths (submit ioctl, CMMTL methods) remain unobserved, as
 before: the `49517140893` bundle has still not run.
+
+## 2026-12-15 — the changed-block restore did not fix the keybag boot; add a full-image write
+
+**Device result (`boot-log.txt`, the boot after `restore --before device/USERDATA-before.img`).** The
+same failure: `MKB_INIT: Statfs failed due to:No such file or directory on  (/private/var/)`,
+`Could not open /private/var/keybags/systembag.kb: No such file or directory`, `FATAL KEYBAG ERROR:
+kb_load`, `REBOOTING INTO RECOVERY MODE.`, `MACH Reboot`, then the 30 s `Halt/Restart Timed Out`
+panic. `tears in rain... Time to die` is keybagd's own Blade Runner line; it is printed whenever the
+keybag cannot be loaded, including on SWEET on 2026-10-16.
+
+- The restore did write: mount now says `hfs: Removed 4 orphaned / unlinked files and 13 directories`
+  (the good boot: `1 orphaned / unlinked files and 0 directories`).
+- Journal replay on this boot: `jnl: b(1, 0): replay_journal: from: 3092480 to: 4637184`; the first
+  failed boot the same; the good boot `from: 7337472 to: 8090624`.
+- Why restore cannot fix it: `restore` writes back only the blocks the push changed. The failed boots
+  mount the root read-write and replay the journal, which writes catalog blocks of its own that the
+  push never touched. Those blocks are not in `device/USERDATA-changed.txt`, so they stay changed.
+  A full write of the pre-push image resets them too.
+
+**Change (tool only).** `tools/j7-root-extras.py` has a new `write` mode: it writes a whole pulled
+image back to USERDATA through TWRP (`blockdev` size check, HFS+ signature check, 32 MiB chunks, zero
+chunks skipped as free space, every written chunk read back and SHA-256 compared, state file
+`device/USERDATA-write.state` for resume, `--diff` to skip chunks that already match). Checked offline
+with a fake adb against a file: the loop wrote the two non-zero chunks, skipped the zero one, the
+final partial chunk included, and a second run skipped everything from the state file.
+
+**To try on the phone.** First check the saved image still has the keybag file (it must be the pull
+from before the `49517140893` push; a later `push` would have overwritten it):
+`python3 tools/j7-root-extras.py inspect --path private/var/keybags --image device/USERDATA-before.img`.
+If it lists `systembag.kb`, run `python3 tools/j7-root-extras.py write --image device/USERDATA-before.img`
+in TWRP, then boot.
+
+NOT CLAIMED: `write` has not run on the phone. Whether the saved image still has `/private/var`, and
+whether a full write fixes the keybag boot, are unobserved.

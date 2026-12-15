@@ -89,6 +89,10 @@ enum { TSMtlFeatureProfileMac2 = 10001 };
 // value instead of raising "unrecognized selector". Logs each miss once (category
 // "unimplemented") so the missing stubs can be found per app.
 void TSMtlInstallCatchAll(Class cls);
+// CoreMedia wraps the device's queue in CMMTL* classes (mediaserverd) and calls queue SPI methods such as
+// -setBackgroundGPUPriority: on them, which only the real driver queue class answers on stock iOS. Adds
+// no-op versions to any loaded CMMTL* class that lacks them (harmless where they exist).
+void VMInstallCMQueueMethods(void);
 
 #import "TSLog.h"
 // TSMTL_TRACE=1: logs each distinct render pass and pipeline shape once (formats, sample counts,

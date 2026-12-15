@@ -4,6 +4,8 @@
 #import <os/lock.h>
 #import <os/log.h>
 #import <fcntl.h>
+#import <stdlib.h>
+#import <string.h>
 #import <unistd.h>
 
 int gTSMtlLogOn, gTSMtlTraceOn;
@@ -221,6 +223,26 @@ void TSMtlInstallCatchAll(Class cls) {
     class_addMethod(cls, @selector(methodSignatureForSelector:), (IMP)TSCatchAllSignature, "@@::");
     class_addMethod(cls, @selector(forwardInvocation:), (IMP)TSCatchAllForward, "v@:@");
     class_addMethod(cls, @selector(respondsToSelector:), (IMP)TSCatchAllResponds, "c@::");
+}
+
+#pragma mark - CoreMedia command queue SPI
+
+static void VMCMQueueNoop(id self, SEL _cmd, id arg) {}
+
+void VMInstallCMQueueMethods(void) {
+    int count = objc_getClassList(NULL, 0);
+    if (count <= 0) return;
+    Class *classes = (Class *)malloc((size_t)count * sizeof(Class));
+    if (!classes) return;
+    count = objc_getClassList(classes, count);
+    SEL sels[3] = { @selector(setGPUPriority:), @selector(setBackgroundGPUPriority:), @selector(setCompletionQueue:) };
+    for (int i = 0; i < count; i++) {
+        if (strncmp(class_getName(classes[i]), "CMMTL", 5) != 0) continue;
+        for (int s = 0; s < 3; s++)
+            if (!class_getInstanceMethod(classes[i], sels[s]))
+                class_addMethod(classes[i], sels[s], (IMP)VMCMQueueNoop, "v@:@");
+    }
+    free(classes);
 }
 
 #pragma mark - Inert objects

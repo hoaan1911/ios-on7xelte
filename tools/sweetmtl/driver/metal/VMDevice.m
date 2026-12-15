@@ -91,6 +91,7 @@ static const void *const VMGPUQueueKey = &VMGPUQueueKey;
     [self fillLimits];
     [self initGPUFamilySupport];
     TSMtlInstallLayerTuning();
+    VMInstallCMQueueMethods();
     VMShmStatsInit();
     TSMtlLog(@"device ready: %@ (%s)", _name, info->driver);
     return self;
@@ -424,6 +425,7 @@ static BOOL VMStrictFailure(NSString *failure, NSError **error) {
 #pragma mark Commands
 
 - (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)desc {
+    VMInstallCMQueueMethods();   // CoreMedia's wrapper classes may have loaded since the device was made
     return [[VMCommandQueue alloc] initWithDevice:self descriptor:desc];
 }
 - (id<MTLCommandQueue>)newCommandQueue { return [self newCommandQueueWithDescriptor:[MTLCommandQueueDescriptor new]]; }

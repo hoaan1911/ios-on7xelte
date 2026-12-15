@@ -446,6 +446,11 @@ VM_CATCH_ALL(VMCommandQueue)
     return self;
 }
 - (id<MTLDevice>)device { return _device; }
+// iOS 16 SPI the system frameworks call on a command queue: priority and completion-queue hints. One serial GPU
+// queue here, so they are no-ops (they were answered by the catch-all and logged as unimplemented).
+- (void)setGPUPriority:(NSUInteger)priority {}
+- (void)setBackgroundGPUPriority:(NSUInteger)priority {}
+- (void)setCompletionQueue:(id)queue {}
 - (id<MTLCommandBuffer>)commandBuffer { return [[VMCommandBuffer alloc] initWithQueue:self retainedReferences:YES]; }
 - (id<MTLCommandBuffer>)commandBufferWithUnretainedReferences { return [[VMCommandBuffer alloc] initWithQueue:self retainedReferences:NO]; }
 - (id<MTLCommandBuffer>)commandBufferWithDescriptor:(MTLCommandBufferDescriptor *)desc {

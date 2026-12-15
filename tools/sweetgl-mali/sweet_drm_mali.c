@@ -647,6 +647,11 @@ submit(const struct drm_panfrost_submit *s)
     return 0;
 }
 
+/* The request number carries the size of its struct, and Mesa 26.2's panfrost_drm.h has a larger
+ * drm_panfrost_submit than this file's header (48 bytes with jm_ctx_handle + pad; 40 before). The
+ * fields read here come first and do not move, so dispatch on the command (type + number) only. */
+#define SWEET_DRM_CMD(req) ((unsigned)((req) & 0xffffu))
+
 int
 drmIoctl(int fd, unsigned long request, void *arg)
 {
@@ -656,14 +661,15 @@ drmIoctl(int fd, unsigned long request, void *arg)
         return -1;
     }
     int ret = -ENOTTY;
+    static unsigned long logged_unknown;
     pthread_mutex_lock(&lock);
-    switch (request) {
-    case DRM_IOCTL_PANFROST_GET_PARAM: {
+    switch (SWEET_DRM_CMD(request)) {
+    case SWEET_DRM_CMD(DRM_IOCTL_PANFROST_GET_PARAM): {
         struct drm_panfrost_get_param *p = arg;
         ret = get_param(p->param, &p->value);
         break;
     }
-    case DRM_IOCTL_PANFROST_CREATE_BO: {
+    case SWEET_DRM_CMD(DRM_IOCTL_PANFROST_CREATE_BO): {
         struct drm_panfrost_create_bo *c = arg;
         uint64_t actual = 0;
         ret = bo_create(c->size, c->flags, &c->handle, &c->offset, &actual);
@@ -672,7 +678,7 @@ drmIoctl(int fd, unsigned long request, void *arg)
         }
         break;
     }
-    case DRM_IOCTL_PANFROST_GET_BO_OFFSET: {
+    case SWEET_DRM_CMD(DRM_IOCTL_PANFROST_GET_BO_OFFSET): {
         struct drm_panfrost_get_bo_offset *g = arg;
         struct sbo *b = bo_get(g->handle);
         ret = b ? 0 : -ENOENT;
@@ -681,7 +687,7 @@ drmIoctl(int fd, unsigned long request, void *arg)
         }
         break;
     }
-    case DRM_IOCTL_PANFROST_MMAP_BO: {
+    case SWEET_DRM_CMD(DRM_IOCTL_PANFROST_MMAP_BO): {
         struct drm_panfrost_mmap_bo *m = arg;
         ret = bo_get(m->handle) ? 0 : -ENOENT;
         if (ret == 0) {
@@ -689,12 +695,12 @@ drmIoctl(int fd, unsigned long request, void *arg)
         }
         break;
     }
-    case DRM_IOCTL_PANFROST_WAIT_BO: {
+    case SWEET_DRM_CMD(DRM_IOCTL_PANFROST_WAIT_BO): {
         struct drm_panfrost_wait_bo *w = arg;
         ret = bo_get(w->handle) ? 0 : -ENOENT;     /* nothing is in flight after a submit */
         break;
     }
-    case DRM_IOCTL_PANFROST_MADVISE: {
+    case SWEET_DRM_CMD(DRM_IOCTL_PANFROST_MADVISE): {
         struct drm_panfrost_madvise *m = arg;
         ret = bo_get(m->handle) ? 0 : -ENOENT;
         if (ret == 0) {
@@ -702,14 +708,19 @@ drmIoctl(int fd, unsigned long request, void *arg)
         }
         break;
     }
-    case DRM_IOCTL_PANFROST_SUBMIT:
+    case SWEET_DRM_CMD(DRM_IOCTL_PANFROST_SUBMIT):
         ret = submit(arg);
         break;
-    case DRM_IOCTL_PANFROST_PERFCNT_ENABLE:
-    case DRM_IOCTL_PANFROST_PERFCNT_DUMP:
+    case SWEET_DRM_CMD(DRM_IOCTL_PANFROST_PERFCNT_ENABLE):
+    case SWEET_DRM_CMD(DRM_IOCTL_PANFROST_PERFCNT_DUMP):
         ret = -ENOSYS;
         break;
     default:
+        if (request != logged_unknown) {
+            logged_unknown = request;
+            sweet_drm_log("drmIoctl: unknown request %lx (cmd %x) size %lx", request, SWEET_DRM_CMD(request),
+                sizeof(struct drm_panfrost_submit));
+        }
         break;
     }
     pthread_mutex_unlock(&lock);

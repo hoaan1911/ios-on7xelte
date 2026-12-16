@@ -943,7 +943,7 @@ def do_flash(args):
             if zero_run is not None:
                 clear(zero_run, index)
                 zero_run = None
-            if index in done:
+            if index in done and not args.diff:
                 same += 1
                 index += 1
                 continue
@@ -953,11 +953,14 @@ def do_flash(args):
             back_cmd = (f'dd if={dev} bs=1048576 skip={seek} count={count} 2>/dev/null | '
                         f'head -c {len(data)} | sha256sum')
             if args.diff:
+                # --diff re-reads every non-zero chunk, including ones an earlier run wrote:
+                # a boot can change blocks after the state file was saved.
                 back = phone.sh(back_cmd).split()[0]
                 if back == want:
-                    state.write(f'{index}\n')
-                    state.flush()
-                    done.add(index)
+                    if index not in done:
+                        state.write(f'{index}\n')
+                        state.flush()
+                        done.add(index)
                     same += 1
                     index += 1
                     continue

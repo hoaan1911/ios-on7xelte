@@ -6,19 +6,17 @@ userland on the Galaxy J7 Prime.**
 > **Status, 2026-12-26. Work in progress.** The working recipe for this phone is the
 > [furkan-karapinar/ios-on7xelte](https://github.com/furkan-karapinar/ios-on7xelte) port (paused
 > 2026-11-15). It boots on all 8 cores, runs `launchd`, backboardd and SpringBoard, and draws
-> CoreAnimation on the Mali-T830 GPU through Mesa panfrost. This repository now carries that
-> recipe and our own build and flash tools. The new root, kernel (with GPU payload) and boot
+> CoreAnimation on the Mali-T830 GPU through Mesa panfrost. This repository carries that recipe
+> (by furkan-karapinar, with the mkdirs patch from Andeveloperlab) and our own build and flash
+> tools. The new root, kernel (with GPU payload) and boot
 > image were built on 2026-12-26 and are **being tested on the phone now**; the results are
 > recorded in [A5XELTE_PROGRESS.md](A5XELTE_PROGRESS.md).
 
 ## Photos
 
-Photos from the working on7xelte port on the same SM-G610F hardware (upstream, MIT licence):
-
-| Lock screen | Home screen | Settings | Safari over Wi-Fi |
-| :---: | :---: | :---: | :---: |
-| ![iOS 16 lock screen on the J7 Prime](docs/images/on7-lock-screen.jpg) | ![SpringBoard home screen](docs/images/on7-home-screen.jpg) | ![Settings app](docs/images/on7-settings.jpg) | ![Safari over Wi-Fi](docs/images/on7-safari.jpg) |
-| GPU rendering, 3x mode | SpringBoard, Wi-Fi connected | Settings app | Safari browsing |
+No photos of our own phone are in this repository yet. I will add our photos here after the new
+build boots. Upstream photos of the same port are in
+[furkan-karapinar/ios-on7xelte](https://github.com/furkan-karapinar/ios-on7xelte).
 
 ## Device
 
@@ -134,6 +132,13 @@ ADT are not used with this build.
 | `device/on7xelte-boot.img`, `device/on7xelte.adt` | Local copies of the boot image and ADT |
 | `A5XELTE_PROGRESS.md` | Engineering log of this fork and the phone results |
 | `xnu/patches/`, `shim/`, `tools/` | The older A5XELTE-based J7 work and the A5/S7 ports below |
+
+## Credits
+
+- [furkan-karapinar/ios-on7xelte](https://github.com/furkan-karapinar/ios-on7xelte): the working
+  on7xelte XNU port and its patches (`0190`–`0199`).
+- Andeveloperlab: the `0200` mkdirs patch for the `on7put` payload.
+- Apple open-source XNU, Mesa panfrost, blacktop/darwin-xnu-build.
 
 ## Other ports in this repository
 

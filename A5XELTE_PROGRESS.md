@@ -2427,3 +2427,22 @@ standard donor boot args).
 
 NOT CLAIMED: candidate c is not flashed or booted yet. launchd and the early boot tasks are
 phone-verified on the new root; nothing past launchd_cache_loader is.
+
+**on7xelte port: iOS 16.7.16 BOOTS to the home screen (user photos, 2026-12-26).**
+User flashed `on7xelte-boot-20261226c`. User reports it "booted and buttery smooth". Two phone
+photos: (1) Settings open with an "Enter the password for "Thao Anh"" Wi-Fi join sheet and a
+"Password" field; (2) SpringBoard home screen ("iPhone" status bar, 9:14 PM, battery icon, Photos,
+App Store, Settings, Phone, Safari, Messages icons, two "Waiting..." apps). So launchd, SpringBoard,
+backboardd, touch input, Wi-Fi UI and GL rendering are running past the AMFI wall. The only reported
+problem: kernel console text (`IO slow matld(168) read 32 KB at block ...`) keeps printing over the
+iOS screen after boot. That is the kernel console drawing on the framebuffer; not a crash.
+NOT CLAIMED: GPU acceleration (not measured here), Wi-Fi association, speed (user's word only).
+
+- **Boot image d (console mute).** Same kernel (`fd7a1021...`) and `up.adt` (`ae454fa3...`); only
+  added boot-arg `a5fb_noconsole=1` (the A5XELTE name for `sweetfb_noconsole=1`, patch 0109: on the
+  first GUI present, `sweet_console_muted = 1` stops console drawing; panics still print; the eMMC
+  log buffer still gets console text). Payload
+  `628c24a928a9e1b527cd2498620171a05c52a91ead818e1b8e8c8461b842ba13`; `device/on7xelte-boot.img`
+  20,027,408 bytes, sha256 `9ad979cae619bd6cb60941c96e494cd4a77d2a4b5d0b84b849655cf5fdf7b426`;
+  first 20,025,344 bytes sha256 `c384cde6a53c1f2eb60d196f7766d86253afe027753f814a4c251dea66ae06d0`.
+  Published as release `on7xelte-boot-20261226d`. NOT flashed or booted yet.

@@ -2398,3 +2398,32 @@ with that boot-arg). Our boot args lacked it.
 
 NOT CLAIMED: the fixed image is not flashed or booted yet. Nothing after launchd (GPU, Wi-Fi,
 display) has been seen on the new root yet.
+
+**on7xelte port: launchd runs on the new root; launchd_cache_loader AMFI panic; fixed candidate c.**
+User flashed `on7xelte-boot-20261226b`. The screen now shows Apple launchd logging boot tasks:
+`com.apple.xpc.launchd ... Doing boot task`, `tzinit` ("Invalid current symlinks; resetting to
+system partition: No such file or directory", exit 0), `FinishRestoreFromBackup`, `finish_demo_restore`,
+`sysstatuscheck`, `prng_seedctl` (`failed to load kernel prng seed`, `failed to load virtual random
+(-147)`, exit 0xdb), then `exec launchd_cache_loader pid 22`. It reads
+`/System/Library/xpc/launchd.plist` (`Sig: /System/Library/xpc/launchd.plist.sig`, "Found valid
+port: 2307 Valid: 1", "Using default cache paths") and prints `abort: Unable to find AMFI`, exit
+reason namespace 7 subcode 0x1, `Failed to generate core file for pid: 22: error 14`, then
+`panic(cpu 0 caller 0xfffffff007e0a7fc): launchd_cache_loader[22] exited -- exit reason namespace 7
+subcode 0x1 description: Unable to find AMFI`. That is the donor's known AMFI wall: the loader
+asks for the AppleMobileFileIntegrity IOService, which this kernel does not have, and its
+`launchd_unsecure_cache=1` boot-arg skips that check. Our boot args lacked it (and the other
+standard donor boot args).
+
+- **Fixed boot candidate c.** Same kernel (`fd7a1021...`) and `up.adt` (`ae454fa3...`); boot args
+  now match the upstream working base: `debug=0xc serial=3 cpus=8 keepsyms=1
+  unentitled_ios_sim_launch=1 ignition_level=1 launchd_unsecure_cache=1 wdt=-1
+  wdt_test=no_user_checkin -enable_kprintf_spam -noprogress rd=emmcroot0 emmcroot=USERDATA
+  rootrw=1 emmcwrite=1 sweetfb_hz=60 on7mali=1 on7malistep=8 on7put=1 on7gl=1 a5gpufreq=1001`.
+  Payload sha256 `7a0aa351ca25ff4ad86da3121642b335371dc43ef41364e5c4ba2a77408573ed`;
+  `device/on7xelte-boot.img` 20,027,408 bytes, sha256
+  `f65f860cd145f200968f5f0772cad462b50c814055eb4df228e71b70a4dbeda9`; first 20,025,344 bytes
+  sha256 `480000a9256ba6fa09d343536af201bcf0cc3ab3fac5e212801db81d6f59531e`. Published as
+  release `on7xelte-boot-20261226c` (`on7xelte-boot.img`, `on7xelte.adt`).
+
+NOT CLAIMED: candidate c is not flashed or booted yet. launchd and the early boot tasks are
+phone-verified on the new root; nothing past launchd_cache_loader is.

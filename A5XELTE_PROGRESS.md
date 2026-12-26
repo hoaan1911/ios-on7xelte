@@ -2368,3 +2368,33 @@ queued, so the builds ran from `hoaan1911/ios-on7xelte` and `hoaan1911/j7-ios-ro
 
 NOT CLAIMED: nothing here was flashed or booted. The new root, the boot image and the embedded GPU
 payload are unverified on the phone; the old D21AP root on USERDATA has not been touched.
+
+**on7xelte port: first phone boot of the new root and boot image (panic, then fixed candidate).**
+User flashed the private root (new flash tool without `conv=fsync`; TWRP toybox `dd` rejects
+`conv=`, the first attempt wrote nothing) and the `on7xelte-boot-20261226` image to BOOT p10.
+The root booted on the phone: the screen shows `A5XELTE eMMC: GPT USERDATA ... writable`,
+`/dev/emmcroot0 ready`, `hfs: mounted IOSRoot on device b(1, 0)`,
+`A5XELTE: root volume is not authenticated (error 25); continuing unsealed`,
+`ON7 PUT: payload on7gpu-c0bf117, 2 files` (the embedded GPU payload ran), then
+`load_init_program: attempting to load /usr/appleinternal/sbin/launchd.development` and the panic
+`unexpected SIGKILL of launchd (CS_KILLED) with reason --- namespace 9 code 0xe` (exit status 0x0
+after 3 ms). Namespace 9 code 0xe is `EXEC_EXIT_REASON_WRONG_PLATFORM` (`bsd/sys/reason.h`): the
+macOS-config kernel refuses iOS binaries unless the DEVELOPMENT boot-arg
+`unentitled_ios_sim_launch=1` is set (upstream hit the same panic at xnu5 and fixed it at xnu6
+with that boot-arg). Our boot args lacked it.
+
+- **Fixed boot candidate.** Same kernel (`fd7a1021...`) and same `up.adt` (`ae454fa3...`), same
+  shim; only `unentitled_ios_sim_launch=1` added after `keepsyms=1`. Payload `payload-fix1.bin`
+  sha256 `9924eb8dc3c55344caecdf1be992da881440dcefa1769f66e991234038c24576`;
+  `device/on7xelte-boot.img` 20,027,408 bytes, sha256
+  `73f26621a8fe1a2657de32df247012669da4b2afa7886e7b26ae5cc70d407854`; first 20,025,344 bytes
+  sha256 `5bf15cc1ba18b13a64ef0987217739453868ca10524ed3bfc5f6c1e1b7210b47`. Published as
+  release `on7xelte-boot-20261226b` (`on7xelte-boot.img`, `on7xelte.adt`). Repacking the old
+  payload with the same reference boot reproduced the old hash `058da9cb...` exactly.
+- **Tools.** `tools/j7-root-extras.py` and `tools/herolte-flash-root.py`: removed `conv=fsync`
+  from the phone-side `dd` calls (TWRP toybox `dd` has `conv=` disabled and exits without
+  writing); `README.md` and `docs/herolte-howto.md` boot commands fixed the same way (commit
+  `b812945`).
+
+NOT CLAIMED: the fixed image is not flashed or booted yet. Nothing after launchd (GPU, Wi-Fi,
+display) has been seen on the new root yet.

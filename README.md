@@ -72,11 +72,13 @@ rendering) to the upstream `on7xelte` recipe, with no changes except where the b
    `.github/workflows/upstream-xnu.yml` builds that kernel here on `macos-15`.
    Run `51960555283` succeeded: kernel 20,480,944 bytes, sha256
    `fd7a1021cb62e8186cd59fb28784879e4cc93234dd9c9a25acb26f09cc339420`.
-2. **Boot image.** [Release `on7xelte-boot-20261226`](https://github.com/hoaan1911/ios-on7xelte/releases/tag/on7xelte-boot-20261226):
+2. **Boot image.** [Release `on7xelte-boot-20261226b`](https://github.com/hoaan1911/ios-on7xelte/releases/tag/on7xelte-boot-20261226b):
    `on7xelte-boot.img`, 20,027,408 bytes, sha256
-   `058da9cbba8c0f0bc2e96a256b7ad46162d5d96afe1f28acbf74f7618058bc93`. It packs the upstream
-   shim, the D22AP ADT (`up.adt`, iPhone10,3) and the kernel above with the upstream boot args:
-   `debug=0xc serial=3 cpus=8 keepsyms=1 -enable_kprintf_spam -noprogress rd=emmcroot0 emmcroot=USERDATA rootrw=1 emmcwrite=1 sweetfb_hz=60 on7mali=1 on7malistep=8 on7put=1 on7gl=1 a5gpufreq=1001`.
+   `73f26621a8fe1a2657de32df247012669da4b2afa7886e7b26ae5cc70d407854`. It packs the upstream
+   shim, the D22AP ADT (`up.adt`, iPhone10,3) and the kernel above with these boot args:
+   `debug=0xc serial=3 cpus=8 keepsyms=1 unentitled_ios_sim_launch=1 -enable_kprintf_spam -noprogress rd=emmcroot0 emmcroot=USERDATA rootrw=1 emmcwrite=1 sweetfb_hz=60 on7mali=1 on7malistep=8 on7put=1 on7gl=1 a5gpufreq=1001`.
+   `unentitled_ios_sim_launch=1` is required: without it the macOS-config kernel kills launchd
+   (`SIGKILL`, `CS_KILLED`, namespace 9 code 0xe = wrong platform). The 20261226 image lacks it.
 3. **Private iOS root.** Apple files cannot be in this public repo, so the root lives in the
    private [hoaan1911/j7-ios-root](https://github.com/hoaan1911/j7-ios-root). Workflow `on7-root.yml`
    ran the upstream `mkiosroot-staged.sh` (iPhone X, iOS 16.7.16, 20 GiB, `TRIM=on7xelte`,
@@ -106,15 +108,15 @@ Boot image (BOOT p10 only):
 
 ```sh
 curl -L -o device/on7xelte-boot.img \
-  https://github.com/hoaan1911/ios-on7xelte/releases/download/on7xelte-boot-20261226/on7xelte-boot.img
-shasum -a 256 device/on7xelte-boot.img   # 058da9cb...5bc93
+  https://github.com/hoaan1911/ios-on7xelte/releases/download/on7xelte-boot-20261226b/on7xelte-boot.img
+shasum -a 256 device/on7xelte-boot.img   # 73f26621...07854
 adb push device/on7xelte-boot.img /tmp/on7xelte-boot.img
 adb shell "sha256sum /tmp/on7xelte-boot.img"
 adb shell "dd if=/tmp/on7xelte-boot.img of=/dev/block/mmcblk0p10 bs=4096"
 adb shell "sync"
 adb exec-out "dd if=/dev/block/mmcblk0p10 bs=4096 count=4889 2>/dev/null" | shasum -a 256
 head -c 20025344 device/on7xelte-boot.img | shasum -a 256
-# both must be 9b7e5fee7681198dfb02897bada98bf6d14a0eafc1972c9ca82827422b2128de
+# both must be 5bf15cc1ba18b13a64ef0987217739453868ca10524ed3bfc5f6c1e1b7210b47
 adb reboot
 ```
 

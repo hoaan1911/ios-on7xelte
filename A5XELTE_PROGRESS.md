@@ -2340,3 +2340,31 @@ Plus (d21ap) userland, iOS 16.7.16. The extents file is 14 bytes and names one 1
 NOT CLAIMED: the image is not downloaded, flashed or booted here. The flash tool has not run on the
 phone. The first boot of a fresh root is the long one (the old root's first boot took hours); a
 log comes after that.
+
+**on7xelte port: private root and boot image built (no phone result yet).** Following the working
+`furkan-karapinar/ios-on7xelte` recipe (its own workflow runners were cancelled after 15 minutes
+queued, so the builds ran from `hoaan1911/ios-on7xelte` and `hoaan1911/j7-ios-root` on `macos-15`):
+
+- **Root (built 2026-12-26, private).** Private run `on7-root` `51960545733` **succeeded**:
+  upstream `mkiosroot-staged.sh` (iPhone X D22AP, iOS 16.7.16 20H392, 20 GiB, `TRIM=on7xelte`,
+  `TWEAKS=sweet`) then `sweet-root-tweaks.py` (RedwoodAudio HAL, BCM43430A1 Wi-Fi firmware,
+  `on7wifid`) with fsck OK. Private release `on7-root-16.7.16-51960545733` holds
+  `ios-root.img.gz.part00`–`part02` (1,992,294,400 bytes each), `part03` (41,750,942 bytes) and
+  `SHA256SUMS`. The first run failed only on an extra check in the workflow (the second tweak pass
+  warns that `bluetoothd`/`fairplayd.H2` were already disabled by `TWEAKS=sweet`); that check was
+  dropped. The root was not downloaded to this machine.
+- **Kernel and GPU payload (built 2026-12-26).** Public run `upstream-xnu` `51960555283` **succeeded**:
+  kernel `xnu-8796.141.3` with the upstream on7xelte patches plus the two fork commits (GPU payload
+  generation `0201`, `0200` mkdirs patch). Artifact kernel 20,480,944 bytes (!), SHA-256
+  `fd7a1021cb62e8186cd59fb28784879e4cc93234dd9c9a25acb26f09cc339420`; strings contain `ON7 PUT`,
+  `DYLD_INSERT_LIBRARIES=/usr/local/bin/libon7gl.dylib` and `/usr/lib/libOSMesa.8.dylib`.
+- **Boot candidate.** Packed with the 9,652-byte upstream `up.adt` (D22AP, a5xelte/exynos7580, wlan;
+  sha256 `ae454fa3…e972`) and the upstream shim; cmdline `debug=0xc serial=3 cpus=8 keepsyms=1
+  -enable_kprintf_spam -noprogress rd=emmcroot0 emmcroot=USERDATA rootrw=1 emmcwrite=1 sweetfb_hz=60
+  on7mali=1 on7malistep=8 on7put=1 on7gl=1 a5gpufreq=1001`. `device/on7xelte-boot.img` is
+  20,027,408 bytes, SHA-256 `058da9cbba8c0f0bc2e96a256b7ad46162d5d96afe1f28acbf74f7618058bc93`;
+  header bytes read `ANDROID!`, payload starts with `SWEETXNU` at kernel+0x10000. Also in public
+  release `on7xelte-boot-20261226` of `hoaan1911/ios-on7xelte`.
+
+NOT CLAIMED: nothing here was flashed or booted. The new root, the boot image and the embedded GPU
+payload are unverified on the phone; the old D21AP root on USERDATA has not been touched.

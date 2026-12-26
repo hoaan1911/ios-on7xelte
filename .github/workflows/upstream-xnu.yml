@@ -1,0 +1,108 @@
+name: upstream-xnu
+
+# Build the J7 Prime (on7xelte) XNU from hoaan1911/ios-on7xelte-upstream
+# (furkan-karapinar/ios-on7xelte main + on7put GPU payload + mkdirs patch).
+# Runs on this repository's macos-15 runners, which are available right now.
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: upstream-xnu
+  cancel-in-progress: true
+
+env:
+  DXB_REPO: https://github.com/blacktop/darwin-xnu-build
+  DXB_SHA: 663906528d1cd5ea8fde7de6f16de73db9511549
+  MACOS_VERSION: "13.5"
+  KERNEL_CONFIG: DEVELOPMENT
+  MACHINE_CONFIG: A5XELTE
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Checkout the on7xelte port
+        uses: actions/checkout@v4
+        with:
+          repository: hoaan1911/ios-on7xelte-upstream
+          ref: main
+          path: up
+
+      - name: Fetch build script
+        working-directory: up
+        run: |
+          git init -q dxb
+          git -C dxb fetch -q --depth 1 "$DXB_REPO" "$DXB_SHA"
+          git -C dxb checkout -q FETCH_HEAD
+          cp xnu/patches/*.patch xnu/patches/*.sh dxb/patches/
+          sed -i '' "s/ARCHS=\"x86_64 arm64e\" VALID_ARCHS=\"x86_64 arm64e\"/ARCHS=arm64 VALID_ARCHS=arm64 OTHER_CFLAGS='-mkernel -nostdinc -Wno-packed -mcpu=cortex-a53 -march=armv8-a+crypto'/" dxb/build.sh
+          grep -c "VALID_ARCHS=arm64 OTHER_CFLAGS='-mkernel -nostdinc -Wno-packed -mcpu=cortex-a53" dxb/build.sh
+          ls dxb/patches | tail -10
+
+      - name: Deps
+        working-directory: up
+        run: |
+          sudo mkdir -p /usr/local/bin
+          printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
+          printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/gum >/dev/null
+          sudo chmod +x /usr/local/bin/xcodes /usr/local/bin/gum
+          command -v jq cmake ninja bash
+          sw_vers
+          ls -d /Applications/Xcode*.app
+          XC=$(ls -d /Applications/Xcode_*.app | sort -V | head -1)
+          echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+          xcrun --find iig
+
+      - name: Build
+        id: build
+        working-directory: up/dxb
+        env:
+          MAKEFLAGS: -k
+        run: |
+          set +e
+          df -h / | tail -1
+          sysctl -n hw.memsize hw.ncpu | paste -sd' ' -
+          bash build.sh > ../build.log 2>&1
+          rc=$?
+          echo "build.sh exit=$rc  log=$(wc -c < ../build.log) bytes, $(wc -l < ../build.log) lines"
+          echo "disk after: $(df -h / | tail -1)"
+          echo "::group::make errors"
+          grep -nE 'error:|error generated|fatal error|Error [0-9]+|\*\*\* |ld: [^w]|Undefined symbols|No rule to make' ../build.log |
+            grep -v 'warning:' | tail -80 || true
+          echo "::endgroup::"
+          echo "::group::tail"
+          tail -40 ../build.log || true
+          echo "::endgroup::"
+          echo "::group::kernel artifacts in fakeroot"
+          ls -la fakeroot/System/Library/Kernels/ 2>&1 || true
+          echo "::endgroup::"
+          exit $rc
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-build-log
+          path: up/build.log
+          retention-days: 5
+          if-no-files-found: warn
+
+      - name: Collect
+        if: always()
+        working-directory: up
+        run: |
+          mkdir -p out
+          cp -R dxb/fakeroot/System/Library/Kernels/. out/ 2>/dev/null || true
+          ls -la out
+          (cd out && shasum -a 256 kernel.* > SHA256SUMS) || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: xnu-kernel
+          path: up/out/
+          if-no-files-found: warn

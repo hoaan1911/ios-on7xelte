@@ -852,7 +852,7 @@ def do_write(args):
                 out.write(data)
             phone.push(local, '/tmp/j7chunk.img')
             out = phone.sh(f'dd if=/tmp/j7chunk.img of={dev} bs=1048576 seek={off_mib} '
-                           f'conv=fsync 2>&1; rm -f /tmp/j7chunk.img', check=False)
+                           f'2>&1; rm -f /tmp/j7chunk.img', check=False)
             back = phone.sh(back_cmd).split()[0]
             if back != want:
                 sys.exit(f'chunk {index} readback mismatch: {back} != {want}\n{out}')
@@ -918,8 +918,9 @@ def do_flash(args):
 
     def clear(first, end):
         n = (end - first) * chunk // MIB
+        # No conv=fsync: TWRP's toybox dd has conv= disabled and fails without writing.
         phone.sh(f'dd if=/dev/zero of={dev} bs=1048576 seek={first * chunk // MIB} '
-                 f'count={n} conv=fsync 2>/dev/null', check=False)
+                 f'count={n} 2>/dev/null', check=False)
         for i in range(first, end):
             state.write(f'{i}\n')
         state.flush()
@@ -967,8 +968,10 @@ def do_flash(args):
             with gzip.open(local, 'wb', compresslevel=1) as f:
                 f.write(data)
             phone.push(local, '/tmp/j7rootchunk.gz')
+            # No conv=fsync: TWRP's toybox dd has conv= disabled and exits without writing
+            # (that is the "dd: conv option disabled" / readback mismatch).
             out = phone.sh(f'gzip -dc /tmp/j7rootchunk.gz | dd of={dev} bs=1048576 seek={seek} '
-                           f'conv=fsync 2>&1; rm -f /tmp/j7rootchunk.gz', check=False)
+                           f'2>&1; rm -f /tmp/j7rootchunk.gz', check=False)
             back = phone.sh(back_cmd).split()[0]
             if back != want:
                 sys.exit(f'chunk {index} readback mismatch: {back} != {want}\n{out}')

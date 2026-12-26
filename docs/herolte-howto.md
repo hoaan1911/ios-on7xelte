@@ -76,7 +76,8 @@ python3 tools/herolte-flash-root.py adb root.img.gz.part00 root.img.gz.part01 \
 
 # BOOT
 adb push xnu-boot.img /tmp/boot.img
-adb shell "dd if=/tmp/boot.img of=/dev/block/sda5 bs=1048576 conv=fsync"
+adb shell "dd if=/tmp/boot.img of=/dev/block/sda5 bs=1048576"
+adb shell "sync"
 adb reboot
 ```
 

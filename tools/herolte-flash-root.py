@@ -88,8 +88,9 @@ def main():
         if all(i in done for i in range(first, end)):
             return
         n = (end - first) * CHUNK // MIB
+        # No conv=fsync: TWRP's toybox dd has conv= disabled and fails without writing.
         adb(['shell', f'dd if=/dev/zero of={DEV} bs=1048576 seek={first * CHUNK // MIB} '
-             f'count={n} conv=fsync 2>/dev/null'], a.adb)
+             f'count={n} 2>/dev/null'], a.adb)
         for i in range(first, end):
             state.write(f'{i}\n')
         state.flush()
@@ -128,7 +129,7 @@ def main():
                 adb(['push', local, '/tmp/chunk.gz'], a.adb)
                 seek, count = offset // MIB, (len(data) + MIB - 1) // MIB
                 out = adb(['shell', f'gzip -dc /tmp/chunk.gz | dd of={DEV} bs=1048576 '
-                           f'seek={seek} conv=fsync 2>&1; rm -f /tmp/chunk.gz'], a.adb)
+                           f'seek={seek} 2>&1; rm -f /tmp/chunk.gz'], a.adb)
                 back = adb(['shell', f'dd if={DEV} bs=1048576 skip={seek} count={count} '
                             f'2>/dev/null | head -c {len(data)} | sha256sum'], a.adb).split()[0]
                 want = hashlib.sha256(data).hexdigest()

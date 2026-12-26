@@ -110,7 +110,7 @@ curl -L -o device/on7xelte-boot.img \
 shasum -a 256 device/on7xelte-boot.img   # 058da9cb...5bc93
 adb push device/on7xelte-boot.img /tmp/on7xelte-boot.img
 adb shell "sha256sum /tmp/on7xelte-boot.img"
-adb shell "dd if=/tmp/on7xelte-boot.img of=/dev/block/mmcblk0p10 bs=4096 conv=fsync"
+adb shell "dd if=/tmp/on7xelte-boot.img of=/dev/block/mmcblk0p10 bs=4096"
 adb shell "sync"
 adb exec-out "dd if=/dev/block/mmcblk0p10 bs=4096 count=4889 2>/dev/null" | shasum -a 256
 head -c 20025344 device/on7xelte-boot.img | shasum -a 256

@@ -1,41 +1,151 @@
-i give up yall continue to port this i believe in yall bai
-STILL UNFINISHED!, GPU IS STILL IN DEVELOPMENT AND OTHER STUFF!
-ONCE GPU IS FINISHED ILL MAKE A DEMO AND A HOW-TO FLASH THIS ONTO
-                   YOUR J7 PRIME!
 # iOS 16 on the Samsung Galaxy J7 Prime (SM-G610F, Exynos 7870) — `on7xelte`
-this repo icludes 3 phones a5xelte, herolte and on7xelte in the works.
-as of right now i got j7 booted to the lock, home screen no gpu
-lags like hell
-i am so sorry for making this a seperate repo i cant "fork" a branch, so sorry
 
-from this on is just s7 and a5 on7xelte info is in docs/
-**Status, 2026-10-22:** Apple's XNU kernel boots on a flat Galaxy S7 and runs the
-unmodified **iPhone X iOS 16.7.16 userland** up to the **"Hello" setup screen**,
-with the **touchscreen and all four buttons working**. Very slow: there is no GPU
-driver, so iOS renders everything on the CPU.
+**Apple's open-source XNU kernel (xnu-8796.141.3) and the stock iPhone X iOS 16.7.16 (20H392)
+userland on the Galaxy J7 Prime.**
+
+> **Status, 2026-12-26. Work in progress.** The working recipe for this phone is the
+> [furkan-karapinar/ios-on7xelte](https://github.com/furkan-karapinar/ios-on7xelte) port (paused
+> 2026-11-15). It boots on all 8 cores, runs `launchd`, backboardd and SpringBoard, and draws
+> CoreAnimation on the Mali-T830 GPU through Mesa panfrost. This repository now carries that
+> recipe and our own build and flash tools. The new root, kernel (with GPU payload) and boot
+> image were built on 2026-12-26 and are **being tested on the phone now**; the results are
+> recorded in [A5XELTE_PROGRESS.md](A5XELTE_PROGRESS.md).
+
+## Photos
+
+Photos from the working on7xelte port on the same SM-G610F hardware (upstream, MIT licence):
+
+| Lock screen | Home screen | Settings | Safari over Wi-Fi |
+| :---: | :---: | :---: | :---: |
+| ![iOS 16 lock screen on the J7 Prime](docs/images/on7-lock-screen.jpg) | ![SpringBoard home screen](docs/images/on7-home-screen.jpg) | ![Settings app](docs/images/on7-settings.jpg) | ![Safari over Wi-Fi](docs/images/on7-safari.jpg) |
+| GPU rendering, 3x mode | SpringBoard, Wi-Fi connected | Settings app | Safari browsing |
+
+## Device
+
+| | |
+| --- | --- |
+| Model | Samsung Galaxy J7 Prime, SM-G610F (`on7xelte`) |
+| SoC | Exynos 7870: 8x Cortex-A53, ARMv8.0 |
+| GPU | Mali-T830 MP1 (Midgard): our kernel backend + Mesa panfrost in user space |
+| Storage | eMMC; BOOT = `mmcblk0p10`, iOS root in `userdata` (`mmcblk0p25`), GPT unchanged |
+| Display | 1080x1920 panel; bootloader scan-out buffer at `0x67000000` |
+| Interrupts | GIC-400 (GICv2) |
+| USB | adb / TWRP for flashing, USB ACM serial line for the kernel log |
+
+Android is gone from `userdata`. Bootloader, TWRP recovery, modem, EFS/persist and the partition
+backups are kept.
+
+## What works (upstream on7xelte, same hardware)
 
 | Area | State |
 | --- | --- |
-| Boot | Samsung S-Boot loads our loader from BOOT (`shim/herolte/`), which starts XNU |
-| CPU | 4 Cortex-A53 cores (PSCI); the 4 Mongoose cores are unused |
-| Storage | Own Exynos UFS driver; iOS root is HFSX in USERDATA, read/write |
-| Display | Bootloader framebuffer, 1440×2560 at native size, CPU copy at ~19 fps |
-| Touch | Samsung `sec_ts` over HSI2C, powered through the APM co-processor (S2MPS16 LDO32/33) |
-| Buttons | Power, Home, Volume ± (GPIO) |
-| Not working | GPU (Mali-T880), modem, Wi-Fi, Bluetooth, audio, camera, sensors, battery level, sleep |
+| Kernel | XNU boots through the shim, 4 KiB pages, GICv2, generic timer, 8-core SMP, CPU DVFS |
+| Storage | eMMC driver, read/write HFS+ root in `userdata` |
+| Userland | `launchd`, backboardd, SpringBoard and system daemons from the iPhone X iOS 16.7 root |
+| Display | iPhone X panel (1125x2436 @3x), scaled to 1080x1920 and copied at 60 Hz by CPU threads |
+| Input | Touchscreen, hardware keys, on-screen keyboard |
+| Power | Battery level, brightness, sleep, RTC |
+| Wi-Fi | BCM43430A1 over SDIO with our driver (`on7wifid`): scan, WPA2 join, DHCP, auto-join; Safari browses |
+| GPU | Mali-T830 power, MMU, job IRQs; Mesa panfrost through `libon7gl.dylib` (EAGLContext on Mesa) with zero-copy IOSurfaces |
 
-How to try it: [docs/herolte-howto.md](docs/herolte-howto.md) (erases USERDATA;
-Apple's software is not in this repository). Device log of every step:
-[HEROLTE_PROGRESS.md](HEROLTE_PROGRESS.md) (Spanish). The S7 kernel patches are
-`xnu/patches/0200`–`0217`; the board config is `MACHINE_CONFIG=HEROLTE`.
+## What does not work or is limited
 
-Help is welcome, especially: smoother touch (the gesture still drops
-movement), the **Mali-T880 GPU** (the A5 port below is doing Panfrost-based
-Mali work), Wi-Fi, audio, and testing on other S7 units. Please open an issue
-with the log from `tools/herolte-log-pull.py` and a photo of the screen.
+- **Not yet verified on our phone for the new build (2026-12-26).** The new D22AP root, kernel and
+  boot image are built, not yet booted. Only the older D21AP root (iPhone 8 Plus identity) ran on
+  our phone before: lock screen and home screen, very slow, CPU rendering only.
+- **No Metal.** Apps that need Metal do not run; the GPU path is OpenGL ES on Mesa.
+- **No cellular, Bluetooth, camera or sensors.**
+- **Audio** codec/speaker path is experimental.
+- **Display** refresh is 60 Hz; frames take about 20–80 ms in 3x mode. `sweetfb_2x=1` gives a
+  828x1472 mode that is about twice as fast, but upstream's last working setup does not use it.
+- **Speed:** first boot of a fresh root is long.
+- **Security is off:** permissive code signing, no data protection, stub keybag. Do not put
+  personal data on it.
 
-Based on [orhunnx/ios-a5xelte](https://github.com/orhunnx/ios-a5xelte) (A5 2016)
-and its Redmi Note 10 Pro donor, documented below.
+## What we are doing now (December 2026)
+
+We moved from the older A5XELTE-derived J7 bring-up (our `03xx` patches, D21AP root, software
+rendering) to the upstream `on7xelte` recipe, with no changes except where the build needed them:
+
+1. **Fork of upstream patches.** [hoaan1911/ios-on7xelte-upstream](https://github.com/hoaan1911/ios-on7xelte-upstream)
+   holds the upstream `xnu/patches/0190`–`0199` (Mali backend, `on7put`, GL injection, 2x mode),
+   the `0200` mkdirs patch from Andeveloperlab and `0201-on7put-gpu-payload.sh`.
+   The script embeds `libon7gl.dylib` and `libOSMesa.8.dylib` into the kernel (`on7put=1`).
+   `.github/workflows/upstream-xnu.yml` builds that kernel here on `macos-15`.
+   Run `51960555283` succeeded: kernel 20,480,944 bytes, sha256
+   `fd7a1021cb62e8186cd59fb28784879e4cc93234dd9c9a25acb26f09cc339420`.
+2. **Boot image.** [Release `on7xelte-boot-20261226`](https://github.com/hoaan1911/ios-on7xelte/releases/tag/on7xelte-boot-20261226):
+   `on7xelte-boot.img`, 20,027,408 bytes, sha256
+   `058da9cbba8c0f0bc2e96a256b7ad46162d5d96afe1f28acbf74f7618058bc93`. It packs the upstream
+   shim, the D22AP ADT (`up.adt`, iPhone10,3) and the kernel above with the upstream boot args:
+   `debug=0xc serial=3 cpus=8 keepsyms=1 -enable_kprintf_spam -noprogress rd=emmcroot0 emmcroot=USERDATA rootrw=1 emmcwrite=1 sweetfb_hz=60 on7mali=1 on7malistep=8 on7put=1 on7gl=1 a5gpufreq=1001`.
+3. **Private iOS root.** Apple files cannot be in this public repo, so the root lives in the
+   private [hoaan1911/j7-ios-root](https://github.com/hoaan1911/j7-ios-root). Workflow `on7-root.yml`
+   ran the upstream `mkiosroot-staged.sh` (iPhone X, iOS 16.7.16, 20 GiB, `TRIM=on7xelte`,
+   `TWEAKS=sweet`) and `sweet-root-tweaks.py` (RedwoodAudio HAL, BCM43430A1 Wi-Fi firmware,
+   `on7wifid`). Release `on7-root-16.7.16-51960545733` holds `ios-root.img.gz.part00`–`part03`
+   and `SHA256SUMS`.
+4. **Next:** flash the new root and boot image, check the USB log for `ON7 PUT: payload on7gpu-…,
+   2 files`, `ON7 MALI: HakiosMali registered`, `hakios-gl: 8 of 8 methods`, `drawn in place`, and
+   record the result in [A5XELTE_PROGRESS.md](A5XELTE_PROGRESS.md). Then test Wi-Fi, touch and speed.
+
+## Flash commands
+
+Root (in TWRP, Data unmounted, from the repository root; needs `gh auth login` as the owner):
+
+```sh
+mkdir -p device/on7-root && cd device/on7-root
+gh release download on7-root-16.7.16-51960545733 -R hoaan1911/j7-ios-root
+shasum -a 256 -c SHA256SUMS
+cd ../..
+rm -f device/USERDATA-flash.state
+python3 tools/j7-root-extras.py flash --diff \
+  device/on7-root/ios-root.img.gz.part00 device/on7-root/ios-root.img.gz.part01 \
+  device/on7-root/ios-root.img.gz.part02 device/on7-root/ios-root.img.gz.part03
+```
+
+Boot image (BOOT p10 only):
+
+```sh
+curl -L -o device/on7xelte-boot.img \
+  https://github.com/hoaan1911/ios-on7xelte/releases/download/on7xelte-boot-20261226/on7xelte-boot.img
+shasum -a 256 device/on7xelte-boot.img   # 058da9cb...5bc93
+adb push device/on7xelte-boot.img /tmp/on7xelte-boot.img
+adb shell "sha256sum /tmp/on7xelte-boot.img"
+adb shell "dd if=/tmp/on7xelte-boot.img of=/dev/block/mmcblk0p10 bs=4096 conv=fsync"
+adb shell "sync"
+adb exec-out "dd if=/dev/block/mmcblk0p10 bs=4096 count=4889 2>/dev/null" | shasum -a 256
+head -c 20025344 device/on7xelte-boot.img | shasum -a 256
+# both must be 9b7e5fee7681198dfb02897bada98bf6d14a0eafc1972c9ca82827422b2128de
+adb reboot
+```
+
+The first boot of a fresh root is long. Do not write other partitions. The old D21AP root and
+ADT are not used with this build.
+
+## Files in this repository
+
+| Path | What |
+| --- | --- |
+| `.github/workflows/upstream-xnu.yml` | Builds the on7xelte kernel from the upstream fork on `macos-15` |
+| `tools/j7-root-extras.py` | Root flash tool (`flash --diff`) for the private root parts |
+| `tools/on7xelte-mkadt.py`, `tools/on7xelte-mkpayload.py`, `tools/on7xelte-pack-probe.py` | ADT, payload and boot packers used for the on7xelte image (same tools as upstream) |
+| `tools/on7put-payload.py`, `tools/on7xelte-usb-log.py` | Helper for the embedded GPU payload and the USB serial log |
+| `device/on7xelte-boot.img`, `device/on7xelte.adt` | Local copies of the boot image and ADT |
+| `A5XELTE_PROGRESS.md` | Engineering log of this fork and the phone results |
+| `xnu/patches/`, `shim/`, `tools/` | The older A5XELTE-based J7 work and the A5/S7 ports below |
+
+## Other ports in this repository
+
+- **[HEROLTE_PROGRESS.md](HEROLTE_PROGRESS.md) / [docs/herolte-howto.md](docs/herolte-howto.md):**
+  Galaxy S7 (SM-G930F, Exynos 8890). XNU boots the iPhone X iOS 16.7.16 userland to the "Hello"
+  screen; touch and all four buttons work. No GPU (CPU rendering, about 19 fps), no Wi-Fi,
+  audio or sensors. The working kernel patches are `0200`–`0217` and
+  `MACHINE_CONFIG=HEROLTE`.
+- **[A5XELTE_PROGRESS.md](A5XELTE_PROGRESS.md) / [docs/a5xelte-bringup.md](docs/a5xelte-bringup.md):**
+  Galaxy A5 2016 (SM-A510F, Exynos 7580). XNU boots, prints to the screen, mounts HFS+ from
+  SYSTEM p20 and reaches process 1; the volume is still empty. This port is the base for the
+  older J7 work and the donor for the S7 port.
 
 ---
 
